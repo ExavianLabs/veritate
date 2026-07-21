@@ -1,0 +1,28 @@
+# The `#[derive(Verit)]` proc-macro — the Rust peer of Python's `@verit`.
+# Pulled in ONLY when `verit`'s `derive` feature is on, so the default build of
+# `verit` stays zero-dependency. syn/quote/proc-macro2 are compile-time only:
+# they run in the macro at build time and never link into the final binary.
+[package]
+name = "verit-derive"
+description = "The #[derive(Verit)] procedural macro for Exavian Veritate. Enable via `verit`'s `derive` feature."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../../README.md"
+documentation = "https://docs.rs/verit"
+keywords = ["serialization", "derive", "macro", "schema"]
+categories = ["encoding", "rust-patterns"]
+
+[lib]
+proc-macro = true
+
+[lints]
+workspace = true
+
+[dependencies]
+syn = { version = "2", features = ["full"] }
+quote = "1"
+proc-macro2 = "1"

@@ -1,0 +1,27 @@
+# `veritate` — a thin alias for the `verit` crate. It exists so the project's
+# full name is usable and owned on crates.io: `use veritate::…` works, and no
+# one can squat the name. The canonical crate is `verit` (shorter, and what
+# `#[derive(Verit)]` targets) — depend on that directly unless you specifically
+# want the `veritate` spelling.
+[package]
+name = "veritate"
+description = "Alias for `verit` — the Exavian Veritate zero-copy, self-describing, schema-evolvable serialization format. Re-exports `verit`; prefer depending on `verit` directly."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../../README.md"
+documentation = "https://docs.rs/verit"
+keywords = ["serialization", "zero-copy", "binary", "schema", "self-describing"]
+categories = ["encoding", "data-structures"]
+
+[lib]
+path = "src/lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+verit = { workspace = true }

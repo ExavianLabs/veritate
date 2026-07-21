@@ -1,0 +1,15 @@
+# Keep the build context small and reproducible. .gitignore does NOT apply to
+# the docker build context, so these must be listed here too.
+target/
+.git/
+.github/
+
+# Dev-only, never shipped.
+workspace/
+
+# Ports and docs aren't needed to build the `verit` CLI (Rust engine only),
+# but they're small; the heavy excludes above are what matter.
+**/__pycache__/
+**/*.pyc
+**/node_modules/
+**/dist/

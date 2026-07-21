@@ -1,0 +1,29 @@
+# Packaging for the pure-Python Veritate port (single-module: veritate.py).
+# NOTE: the PyPI project name "veritate" is not yet reserved — confirm
+# availability before the first `python -m build` / upload.
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "veritate"
+version = "0.1.0"
+description = "Zero-copy, self-describing, schema-evolvable binary serialization — pure-Python port of the Veritate wire format."
+readme = "README.md"
+requires-python = ">=3.8"
+license = "Apache-2.0"
+authors = [{ name = "Raphael Porto (Exavian Labs)" }]
+keywords = ["serialization", "zero-copy", "binary", "schema", "self-describing"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Libraries",
+]
+
+[project.urls]
+Homepage = "https://github.com/exavianlabs/veritate"
+Repository = "https://github.com/exavianlabs/veritate"
+
+[tool.setuptools]
+py-modules = ["veritate"]

@@ -1,0 +1,46 @@
+# Root virtual workspace for Exavian Veritate.
+# The single public crate is the umbrella `verit` in engine; `verit-core` is
+# the internal engine; `verit-cli` builds the `verit` command-line tool.
+[workspace]
+resolver = "2"
+members = [
+    "engine",              # umbrella crate `verit` — the public API
+    "engine/crates/*",     # verit-core (engine) + verit-cli (the `verit` binary)
+]
+
+# Shared metadata & lints inherited by every member via `xxx.workspace = true`.
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+authors = ["Exavian Labs Team"]
+license = "Apache-2.0"
+repository = "https://github.com/exavianlabs/veritate"
+
+# Single source of truth for internal crate versions. Bump here, not per-crate.
+[workspace.dependencies]
+verit = { path = "engine", version = "0.1.0" }
+verit-core = { path = "engine/crates/verit-core", version = "0.1.0" }
+verit-derive = { path = "engine/crates/verit-derive", version = "0.1.0" }
+
+# Release profile: fat LTO + one codegen unit for the tightest reader/writer
+# code. No `panic = "abort"` — the robustness suite uses `catch_unwind` to prove
+# the decoders never unwind out of the read surface on hostile input.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+
+# Benchmarks keep debug symbols for `perf`/profilers.
+[profile.bench]
+inherits = "release"
+strip = "none"
+debug = 1
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+# The library forbids unsafe entirely (see verit-core). `missing_docs` is a
+# post-1.0 goal, relaxed pre-1.0 so `clippy -D warnings` stays a real gate on
+# correctness lints rather than a doc-coverage chore.
+missing_docs = "allow"

@@ -1,0 +1,42 @@
+# --- Exavian: development workspace is never tracked ---
+# workspace holds roadmaps, checklists, ADR drafts, scratch notes.
+# Public docs live in docs; the dev workspace stays local.
+/workspace/
+
+# --- Rust ---
+/target/
+**/target/
+# Cargo.lock IS committed: the workspace ships a binary (verit-cli) and CI builds
+# `--locked`, so the lockfile is part of the reproducible build.
+*.rs.bk
+*.pdb
+
+# --- Python / Node port build artifacts ---
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+node_modules/
+
+# --- Assembly / native build artifacts ---
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+
+# --- Editor / OS ---
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# --- Settings overrides (secrets never committed) ---
+# Committed:  settings/**/default.toml and named profiles.
+# Ignored:    local overrides + secrets.
+settings/**/local.toml
+settings/**/*.secret.toml
+.env

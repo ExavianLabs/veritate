@@ -1,0 +1,8 @@
+scalars	2f92a67d0d79f57a2574b46d30a99cfc	{"flag":true,"n":42,"big":281474976645120,"sign":-12345,"ratio":2.5,"name":"veritate","blob":"dead"}
+nested	eece0512ad52170382c17f8ddc294d66	{"title":"doc","level":"Error","origin":{"x":1.5,"y":-2.5},"path":[{"x":0,"y":0},{"x":1,"y":1}],"tags":["a","bb"]}
+packed	32de6b9d353522dd0ce70f82b7191ddc	{"b":9,"c":"packed","f":3.25}
+nestedlists	c2a843eef62f525f787b040bf5d1d309	{"grid":[[1,2,3],[],[9]],"words":["x","yy","zzz"]}
+maps	26bc841d25564434c23cb0c4079c54b7	{"labels":{"2":"two","7":"seven","10":"ten"},"ratios":{"half":0.5,"quarter":0.25}}
+unions	a2d88b1e5eb471cdbfe930d469b8afba	{"a":{"1":"hi"},"b":{"0":{"x":1.5,"y":-2.5}}}
+defaults	ae38e75e3c276a75e1cf07024bb8f03c	{"retries":3,"name":"svc"}
+empty	ed623272d0e4bcc857c1a07640209c3d	{}

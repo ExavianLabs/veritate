@@ -1,0 +1,7 @@
+# Pin the toolchain so every developer and CI runner builds identically.
+# 1.85 is the language floor declared in [workspace.package].rust-version; we pin
+# current stable for development. The library itself is dependency-free and
+# builds on older stables too.
+[toolchain]
+channel = "1.97"
+components = ["rustfmt", "clippy"]

@@ -1,0 +1,19 @@
+# Benchmark parameters for Exavian Veritate — the values the harness in
+# engine/examples/bench uses. Results feed docs/Benchmarks. Change here
+# (and in the harness) rather than scattering constants; every run is evidence.
+
+# Calibrated timing: grow an inner loop until it spans at least this long, then
+# report the best of N such loops (least-noisy sample, standard for latency).
+min_loop_ms = 200
+best_of = 4
+
+# Payload shapes swept (point structs, u32 codes). One message is not a
+# benchmark: the "fastest X" ordering shifts with shape.
+shapes = [
+    { name = "small",  points = 1,   codes = 2 },
+    { name = "medium", points = 10,  codes = 16 },
+    { name = "large",  points = 200, codes = 500 },
+]
+
+# Contenders compared against (all built outside the timed loops).
+contenders = ["protobuf (prost 0.13)", "capnp 0.20", "flatbuffers 24.3.25", "serde_json"]

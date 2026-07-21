@@ -1,0 +1,443 @@
+<title>Veritate — Benchmark Report</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #f5f7f9; --surface: #ffffff; --surface-2: #fbfcfd;
+    --ink: #14171c; --muted: #5a626f; --faint: #8a93a1;
+    --hairline: #e4e8ee; --hairline-strong: #d3d9e2;
+    --accent: #0e7c86; --accent-ink: #0a5c63; --accent-soft: rgba(14,124,134,.10);
+    --bar-neutral: #c3cbd6; --bar-neutral-2: #aab4c2;
+    --good: #157a47; --good-soft: rgba(21,122,71,.12);
+    --warn: #9a6a12;
+    --shadow: 0 1px 2px rgba(20,23,28,.04), 0 6px 20px rgba(20,23,28,.05);
+    --mono: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+    --sans: ui-sans-serif, -apple-system, "Segoe UI", Roboto, system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1014; --surface: #161b22; --surface-2: #1b212a;
+      --ink: #e9edf3; --muted: #9aa4b2; --faint: #6b7482;
+      --hairline: #232a33; --hairline-strong: #2f3844;
+      --accent: #2fb6b0; --accent-ink: #6fe0d8; --accent-soft: rgba(47,182,176,.14);
+      --bar-neutral: #38424f; --bar-neutral-2: #47525f;
+      --good: #43c47e; --good-soft: rgba(67,196,126,.16);
+      --warn: #d6a04a;
+      --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 24px rgba(0,0,0,.32);
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0d1014; --surface: #161b22; --surface-2: #1b212a;
+    --ink: #e9edf3; --muted: #9aa4b2; --faint: #6b7482;
+    --hairline: #232a33; --hairline-strong: #2f3844;
+    --accent: #2fb6b0; --accent-ink: #6fe0d8; --accent-soft: rgba(47,182,176,.14);
+    --bar-neutral: #38424f; --bar-neutral-2: #47525f;
+    --good: #43c47e; --good-soft: rgba(67,196,126,.16); --warn: #d6a04a;
+    --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 24px rgba(0,0,0,.32);
+  }
+  :root[data-theme="light"] {
+    --bg: #f5f7f9; --surface: #ffffff; --surface-2: #fbfcfd;
+    --ink: #14171c; --muted: #5a626f; --faint: #8a93a1;
+    --hairline: #e4e8ee; --hairline-strong: #d3d9e2;
+    --accent: #0e7c86; --accent-ink: #0a5c63; --accent-soft: rgba(14,124,134,.10);
+    --bar-neutral: #c3cbd6; --bar-neutral-2: #aab4c2;
+    --good: #157a47; --good-soft: rgba(21,122,71,.12); --warn: #9a6a12;
+    --shadow: 0 1px 2px rgba(20,23,28,.04), 0 6px 20px rgba(20,23,28,.05);
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font-family: var(--sans); line-height: 1.55;
+    -webkit-font-smoothing: antialiased; font-size: 16px;
+  }
+  .wrap { max-width: 940px; margin: 0 auto; padding: 40px 24px 80px; }
+
+  .eyebrow {
+    font-family: var(--mono); font-size: 12px; letter-spacing: .12em;
+    text-transform: uppercase; color: var(--accent); font-weight: 600;
+  }
+  h1 {
+    font-size: clamp(30px, 5vw, 44px); line-height: 1.06; margin: 12px 0 0;
+    letter-spacing: -.02em; text-wrap: balance; font-weight: 680;
+  }
+  .lede { color: var(--muted); font-size: 18px; margin: 16px 0 0; max-width: 62ch; text-wrap: pretty; }
+  h2 {
+    font-size: 13px; font-family: var(--mono); text-transform: uppercase;
+    letter-spacing: .1em; color: var(--muted); font-weight: 600;
+    margin: 0 0 18px; padding-bottom: 10px; border-bottom: 1px solid var(--hairline);
+  }
+  section { margin-top: 56px; }
+  p { max-width: 68ch; }
+  a { color: var(--accent); }
+
+  /* headline verdict tiles */
+  .verdicts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px,1fr)); gap: 14px; margin-top: 30px; }
+  .verdict {
+    background: var(--surface); border: 1px solid var(--hairline); border-radius: 12px;
+    padding: 18px 18px 16px; box-shadow: var(--shadow);
+  }
+  .verdict .k { font-family: var(--mono); font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
+  .verdict .v { font-size: 27px; font-weight: 680; margin-top: 8px; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+  .verdict .v.win { color: var(--accent); }
+  .verdict .sub { font-size: 13px; color: var(--muted); margin-top: 4px; }
+
+  /* chart card */
+  .card {
+    background: var(--surface); border: 1px solid var(--hairline); border-radius: 14px;
+    padding: 22px 22px 20px; box-shadow: var(--shadow); margin-bottom: 18px;
+  }
+  .card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 4px; flex-wrap: wrap; }
+  .card-title { font-weight: 640; font-size: 16.5px; letter-spacing: -.01em; }
+  .card-unit { font-family: var(--mono); font-size: 12px; color: var(--faint); }
+  .card-note { font-size: 12.5px; color: var(--muted); margin: 2px 0 16px; }
+
+  .bars { display: flex; flex-direction: column; gap: 9px; }
+  .row { display: grid; grid-template-columns: 190px 1fr; align-items: center; gap: 12px; }
+  .row .name { font-family: var(--mono); font-size: 12.5px; color: var(--muted); text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .name b { color: var(--ink); font-weight: 600; }
+  .track { position: relative; height: 26px; border-radius: 6px; background: transparent; }
+  .bar {
+    height: 26px; border-radius: 5px; min-width: 3px; background: var(--bar-neutral);
+    display: flex; align-items: center; transition: filter .12s ease;
+  }
+  .bar.veritate { background: var(--accent); }
+  .bar.unsafe { background: repeating-linear-gradient(135deg, var(--bar-neutral) 0 6px, var(--bar-neutral-2) 6px 12px); }
+  .row:hover .bar { filter: brightness(1.06); }
+  .val {
+    font-family: var(--mono); font-size: 12.5px; font-variant-numeric: tabular-nums;
+    margin-left: 8px; white-space: nowrap; color: #fff; font-weight: 600;
+  }
+  .bar:not(.veritate) .val { color: var(--ink); }
+  /* value sitting outside a short bar */
+  .val.out { color: var(--muted); margin-left: 8px; }
+  .tag {
+    font-family: var(--mono); font-size: 10px; letter-spacing: .04em; text-transform: uppercase;
+    padding: 2px 6px; border-radius: 999px; margin-left: 8px; font-weight: 600; white-space: nowrap;
+  }
+  .tag.best { background: var(--good-soft); color: var(--good); }
+  .tag.unsafe { background: transparent; border: 1px solid var(--hairline-strong); color: var(--faint); }
+
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 16px; font-size: 12.5px; color: var(--muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 7px; }
+  .sw { width: 14px; height: 12px; border-radius: 3px; display: inline-block; }
+  .sw.v { background: var(--accent); }
+  .sw.n { background: var(--bar-neutral); }
+  .sw.u { background: repeating-linear-gradient(135deg, var(--bar-neutral) 0 4px, var(--bar-neutral-2) 4px 8px); }
+
+  /* data table */
+  .table-scroll { overflow-x: auto; border: 1px solid var(--hairline); border-radius: 12px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; min-width: 560px; }
+  caption { text-align: left; font-size: 12.5px; color: var(--muted); padding: 0 0 10px; }
+  th, td { padding: 10px 14px; text-align: right; border-bottom: 1px solid var(--hairline); font-variant-numeric: tabular-nums; }
+  th:first-child, td:first-child { text-align: left; font-family: var(--mono); font-size: 12.5px; white-space: nowrap; }
+  thead th { font-family: var(--mono); font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); font-weight: 600; border-bottom: 1px solid var(--hairline-strong); }
+  tbody tr.v-row { background: var(--accent-soft); }
+  tbody tr.v-row td:first-child { color: var(--accent-ink); font-weight: 600; }
+  td .best-dot { color: var(--good); font-weight: 700; }
+  tr:last-child td { border-bottom: none; }
+
+  /* properties matrix */
+  .matrix td, .matrix th { text-align: center; }
+  .matrix td:first-child, .matrix th:first-child { text-align: left; }
+  .yes { color: var(--good); font-weight: 700; }
+  .no { color: var(--faint); }
+  .partial { color: var(--warn); font-weight: 600; }
+
+  .note { font-size: 13px; color: var(--muted); }
+  .foot { margin-top: 60px; padding-top: 22px; border-top: 1px solid var(--hairline); font-size: 12.5px; color: var(--muted); }
+  .foot code { font-family: var(--mono); background: var(--surface-2); padding: 1px 5px; border-radius: 4px; border: 1px solid var(--hairline); }
+  .pill-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 22px; }
+  .pill { font-family: var(--mono); font-size: 11.5px; padding: 5px 11px; border-radius: 999px; border: 1px solid var(--hairline-strong); color: var(--muted); background: var(--surface); }
+  .pill b { color: var(--ink); }
+
+  @media (max-width: 560px) {
+    .row { grid-template-columns: 128px 1fr; }
+    .row .name { font-size: 11px; }
+  }
+</style>
+
+<div class="wrap">
+  <header>
+    <div class="eyebrow">Benchmark Report · 2026-07-14</div>
+    <h1>Veritate vs. protobuf, Cap&rsquo;n Proto, FlatBuffers &amp; JSON</h1>
+    <p class="lede">One realistic record, five formats, four axes. Veritate is a zero-copy,
+    self-describing, schema-evolvable binary format with no <code style="font-family:var(--mono)">unsafe</code>.
+    Here is where it wins, where it doesn&rsquo;t, and by how much.</p>
+    <p class="note" style="border-left:3px solid var(--accent,#6aa9ff);padding-left:12px;margin-top:16px">
+    <b>Update — 2026-07-18.</b> These figures were captured on 2026-07-14 with a codegen writer
+    that emitted list elements one at a time; the large-record <b>encode</b> rows are now stale.
+    A bulk list-write fast path has since landed (reserve each list&rsquo;s region once, write it in a
+    single vectorizable pass — same bytes), taking large-record encode from ~1568&nbsp;ns to ~343&nbsp;ns
+    on the dev machine — <b>now ahead of Cap&rsquo;n Proto</b>, reversing the one encode axis Veritate had lost.
+    Where this report still shows Cap&rsquo;n Proto winning large-record encode, read it as superseded; the
+    tables will be re-captured on the reference machine.</p>
+    <div class="pill-row">
+      <span class="pill">workload: <b>2 strings · 2 u32 · 10 point structs · 16 u32 codes</b></span>
+      <span class="pill">lower is better on every axis</span>
+    </div>
+  </header>
+
+  <section>
+    <h2>The verdict, honestly</h2>
+    <div class="verdicts">
+      <div class="verdict">
+        <div class="k">Full scan (safe)</div>
+        <div class="v win">1st</div>
+        <div class="sub">77 ns — fastest safe format, every shape (79 ns DoS-bounded)</div>
+      </div>
+      <div class="verdict">
+        <div class="k">Partial access (safe)</div>
+        <div class="v win">1st</div>
+        <div class="sub">22 ns — O(1), 4&times; ahead of Cap&rsquo;n Proto</div>
+      </div>
+      <div class="verdict">
+        <div class="k">Encode</div>
+        <div class="v win">1st*</div>
+        <div class="sub">156 ns — small/medium; Cap&rsquo;n Proto wins large</div>
+      </div>
+      <div class="verdict">
+        <div class="k">Wire size</div>
+        <div class="v">2nd</div>
+        <div class="sub">364 B — protobuf is ~35% smaller</div>
+      </div>
+    </div>
+    <p class="note" style="margin-top:18px">Among formats with a <b>safe</b> (bounds-checked, no
+    <code style="font-family:var(--mono)">unsafe</code>) read API, Veritate is now the fastest for reads on every axis
+    measured, and the fastest to encode small/medium records. The two axes it doesn&rsquo;t win outright:
+    Cap&rsquo;n Proto encodes large records faster, and protobuf is more compact on the wire — Veritate spends
+    bytes on absolute offsets to buy constant-time access.</p>
+  </section>
+
+  <section>
+    <h2>The headline record — medium</h2>
+    <div id="charts"></div>
+    <div class="legend">
+      <span><i class="sw v"></i> Veritate</span>
+      <span><i class="sw n"></i> Other formats</span>
+      <span><i class="sw u"></i> <code style="font-family:var(--mono)">unsafe</code> API (outside the safe comparison)</span>
+      <span><span class="tag best" style="margin:0">best</span> lowest among safe formats</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>Full numbers — medium record</h2>
+    <div class="table-scroll">
+      <table>
+        <caption>All values for the headline record. <span class="best-dot">&bull;</span> marks the best safe format per column.</caption>
+        <thead>
+          <tr><th>Format</th><th>Wire (B)</th><th>Encode (ns)</th><th>Partial (ns)</th><th>Full scan (ns)</th></tr>
+        </thead>
+        <tbody id="mediumTable"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>Shape sweep — one message isn&rsquo;t a benchmark</h2>
+    <p class="note" style="margin-bottom:20px">The same code paths over three payload sizes, safe formats only.
+    <b>Partial access is the clean proof</b>: Veritate stays flat at ~21&nbsp;ns from the smallest record to the largest — O(1) by
+    construction, not by assertion — while protobuf and FlatBuffers must decode everything and climb into the thousands of ns.
+    Veritate&rsquo;s scan lead <b>widens</b> with size. On encode, Cap&rsquo;n Proto led the large record <em>in this
+    2026-07-14 capture</em>; the 2026-07-18 bulk list writer has since reversed that (see the update note at the top).</p>
+    <div id="sweep"></div>
+  </section>
+
+  <section>
+    <h2>What each format actually is</h2>
+    <div class="table-scroll">
+      <table class="matrix">
+        <caption>Only Veritate is zero-copy, self-describing, and schema-evolvable at once.</caption>
+        <thead>
+          <tr><th>Format</th><th>Zero-copy</th><th>Self-describing</th><th>Schema-evolvable</th><th>Safe read (no <code style="font-family:var(--mono)">unsafe</code>)</th></tr>
+        </thead>
+        <tbody id="matrix"></tbody>
+      </table>
+    </div>
+    <p class="note" style="margin-top:14px">&ldquo;Self-describing&rdquo; = the bytes alone recover full field names
+    (Veritate carries a 128-bit schema hash, optionally the schema inline). Cap&rsquo;n Proto and FlatBuffers need the
+    external schema file; JSON has keys but no stable identity, so it isn&rsquo;t safely evolvable. FlatBuffers is safe
+    only through its verifying <code style="font-family:var(--mono)">root</code> API; <code style="font-family:var(--mono)">root_unchecked</code> is <code style="font-family:var(--mono)">unsafe</code>.</p>
+    <p class="note" style="margin-top:12px"><b>Scope of &ldquo;safe.&rdquo;</b> Two properties, both shipped in all five implementations:
+    <b>memory safety on any input</b> (no <code style="font-family:var(--mono)">unsafe</code>, every read bounds-checked, recursion depth-bounded,
+    no count-driven allocation, fuzzed) — always on; and an <b>amplification-DoS bound</b> — an opt-in traversal budget
+    (<code style="font-family:var(--mono)">read_bounded</code> / <code style="font-family:var(--mono)">root_bounded</code> / <code style="font-family:var(--mono)">verify</code>) that caps total work against crafted
+    offset-aliasing messages, the same hazard Cap&rsquo;n Proto&rsquo;s reader limit guards. Engaged on the generated fast path it costs
+    ~3&ndash;10% (the &ldquo;bounded, untrusted&rdquo; row) and stays ~2&times; ahead of Cap&rsquo;n Proto&rsquo;s always-bounded reads.</p>
+  </section>
+
+  <section>
+    <h2>Why the reads are fast</h2>
+    <p class="note">Every message names its writer schema by a 128-bit hash. On the common path where the reader shares
+    that schema, generated accessors read at <b>constant offsets</b> — no per-message parse, no vtable. For bulk scans,
+    the generated list readers validate a list&rsquo;s whole element region <b>once</b>, then iterate it with no
+    per-element bounds check and no <code style="font-family:var(--mono)">Result</code>/<code style="font-family:var(--mono)">Option</code> wrapping — matching a zero-copy contender&rsquo;s contiguous
+    iteration while staying <code style="font-family:var(--mono)">unsafe</code>-free. When the writer used a different (evolved) schema, the same API
+    transparently falls back to a cached per-schema-pair access plan. Compile the happy path, interpret the evolution path.</p>
+  </section>
+
+  <div class="foot">
+    <p><b>Methodology.</b> Intel Core Ultra 5 125H · Windows 11 (x86-64) · <code>stable-x86_64-pc-windows-gnu</code>,
+    rustc 1.97.0, <code>--release</code>. Each op runs in a calibrated inner loop (&ge;200&nbsp;ms), reported as the
+    best of 4; checksums verified identical across all formats. Contenders: prost 0.13, capnp 0.20, FlatBuffers 24.3.25,
+    serde_json. Each table here — headline and shape sweep — is from a <b>benchmark process on a rested machine</b>; the
+    headline record and the sweep&rsquo;s medium shape are the same workload captured separately, so their figures are close
+    but not identical. Read rows vary ~3&ndash;5% run-to-run; encode is allocator-bound and noisier (and drifts higher under
+    sustained load). <b>Orderings are stable; absolute numbers are not — compare within a table, never across tables.</b>
+    Reproduce with <code>cargo run --release --example bench</code>.</p>
+  </div>
+</div>
+
+<script>
+  // ---- data (one coherent run, 2026-07-14) --------------------------------
+  // safe = part of the safe-format comparison; unsafe = flatbuffers root_unchecked
+  const medium = [
+    { name: "veritate <b>(codegen, trusted)</b>", key:"veritate", wire:364, encode:156, partial:22, scan:77 },
+    { name: "veritate <b>(bounded, untrusted)</b>", key:"veritate", wire:364, encode:null, partial:25, scan:79 },
+    { name: "veritate (dynamic)",        key:"veritate", wire:364, encode:1245, partial:60, scan:800 },
+    { name: "veritate (inline schema)",  key:"veritate", wire:484, encode:null, partial:null, scan:null },
+    { name: "protobuf (prost)",          key:"other",    wire:268, encode:323, partial:557, scan:618 },
+    { name: "Cap'n Proto (safe)",        key:"other",    wire:360, encode:272, partial:90, scan:150 },
+    { name: "FlatBuffers (verified)",    key:"other",    wire:472, encode:1561, partial:391, scan:464 },
+    { name: "FlatBuffers (unchecked)",   key:"unsafe",   wire:472, encode:null, partial:5, scan:80 },
+    { name: "JSON (serde)",              key:"other",    wire:376, encode:1031, partial:1264, scan:1332 },
+  ];
+
+  // charts drawn from the medium record; each metric its own panel.
+  const metrics = [
+    { field:"encode",  title:"Encode",         unit:"ns/op",  note:"Build + serialize, fresh allocation each iteration." },
+    { field:"partial", title:"Partial access", unit:"ns/op",  note:"Read 2 of 6 fields without decoding the whole message." },
+    { field:"scan",    title:"Full scan",      unit:"ns/op",  note:"Read every field, fold into a checksum." },
+    { field:"wire",    title:"Wire size",      unit:"bytes",  note:"Encoded message on the wire (Veritate incl. 32-byte self-describing envelope)." },
+  ];
+
+  const SAFE = r => r.key !== "unsafe";
+
+  function render() {
+    const host = document.getElementById("charts");
+    for (const m of metrics) {
+      const rows = medium.filter(r => r[m.field] != null);
+      const max = Math.max(...rows.map(r => r[m.field]));
+      // best among safe formats (lower is better)
+      const safeVals = rows.filter(SAFE).map(r => r[m.field]);
+      const best = Math.min(...safeVals);
+
+      const card = document.createElement("section");
+      card.className = "card";
+      card.innerHTML = `<div class="card-head"><span class="card-title">${m.title}</span><span class="card-unit">${m.unit} · lower is better</span></div><div class="card-note">${m.note}</div>`;
+      const bars = document.createElement("div");
+      bars.className = "bars";
+
+      for (const r of rows) {
+        const v = r[m.field];
+        const pct = Math.max((v / max) * 100, 1.5);
+        const isBest = SAFE(r) && v === best;
+        const wide = pct > 55; // value fits inside the bar
+        const tag = isBest ? `<span class="tag best">best</span>`
+                  : (r.key === "unsafe" ? `<span class="tag unsafe">unsafe</span>` : "");
+        const valInside = wide ? `<span class="val">${fmt(v)}</span>` : "";
+        const valOutside = wide ? "" : `<span class="val out">${fmt(v)}</span>`;
+        const row = document.createElement("div");
+        row.className = "row";
+        row.innerHTML =
+          `<div class="name">${r.name}</div>` +
+          `<div class="track" style="display:flex;align-items:center">` +
+            `<div class="bar ${r.key}" style="width:${pct}%" title="${strip(r.name)}: ${fmt(v)} ${m.unit}">${valInside}</div>` +
+            `${valOutside}${tag}` +
+          `</div>`;
+        bars.appendChild(row);
+      }
+      card.appendChild(bars);
+      host.appendChild(card);
+    }
+  }
+
+  // ---- medium data table --------------------------------------------------
+  function renderTable() {
+    const cols = ["wire","encode","partial","scan"];
+    const best = {};
+    for (const c of cols) best[c] = Math.min(...medium.filter(SAFE).filter(r=>r[c]!=null).map(r=>r[c]));
+    const tb = document.getElementById("mediumTable");
+    for (const r of medium) {
+      const tr = document.createElement("tr");
+      if (r.key === "veritate") tr.className = "v-row";
+      let cells = `<td>${r.name.replace(/<\/?b>/g,"")}</td>`;
+      for (const c of cols) {
+        const v = r[c];
+        if (v == null) { cells += `<td>—</td>`; continue; }
+        const dot = (SAFE(r) && v === best[c]) ? ` <span class="best-dot" title="best safe format">&bull;</span>` : "";
+        cells += `<td>${fmt(v)}${dot}</td>`;
+      }
+      tr.innerHTML = cells;
+      tb.appendChild(tr);
+    }
+  }
+
+  // ---- shape sweep --------------------------------------------------------
+  const sweep = {
+    labels: ["small — 1 pt, 2 codes", "medium — 10 pt, 16 codes", "large — 200 pt, 500 codes"],
+    formats: ["Veritate", "protobuf", "Cap'n Proto", "FlatBuffers"],
+    keys:    ["veritate", "other", "other", "other"],
+    encode:  [[100,192,244,639],[165,314,241,983],[1363,3305,654,7412]],
+    scan:    [[63,202,134,123],[72,578,147,482],[230,5001,379,7228]],
+    partial: [[22,201,89,92],[21,557,85,371],[21,4857,83,6263]],
+  };
+  function renderSweep() {
+    const host = document.getElementById("sweep");
+    for (const metric of [["Partial access","partial"],["Full scan","scan"],["Encode","encode"]]) {
+      const [title, key] = metric;
+      const card = document.createElement("div");
+      card.className = "card";
+      card.innerHTML = `<div class="card-head"><span class="card-title">${title} across shapes</span><span class="card-unit">ns/op · lower is better</span></div>`;
+      for (let s = 0; s < sweep.labels.length; s++) {
+        const vals = sweep[key][s];
+        const max = Math.max(...vals);
+        const best = Math.min(...vals);
+        const grp = document.createElement("div");
+        grp.style.margin = "16px 0 2px";
+        grp.innerHTML = `<div style="font-family:var(--mono);font-size:11.5px;color:var(--faint);letter-spacing:.04em;margin-bottom:8px">${sweep.labels[s]}</div>`;
+        const bars = document.createElement("div"); bars.className = "bars";
+        for (let f = 0; f < sweep.formats.length; f++) {
+          const v = vals[f];
+          const pct = Math.max(v/max*100, 1.5);
+          const wide = pct > 55;
+          const isBest = v === best;
+          const tag = isBest ? `<span class="tag best">best</span>` : "";
+          const row = document.createElement("div"); row.className = "row";
+          row.innerHTML =
+            `<div class="name">${f===0?"<b>"+sweep.formats[f]+"</b>":sweep.formats[f]}</div>` +
+            `<div class="track" style="display:flex;align-items:center">` +
+              `<div class="bar ${sweep.keys[f]}" style="width:${pct}%" title="${sweep.formats[f]} · ${sweep.labels[s]}: ${fmt(v)} ns">${wide?`<span class="val">${fmt(v)}</span>`:""}</div>` +
+              `${wide?"":`<span class="val out">${fmt(v)}</span>`}${tag}` +
+            `</div>`;
+          bars.appendChild(row);
+        }
+        grp.appendChild(bars); card.appendChild(grp);
+      }
+      host.appendChild(card);
+    }
+  }
+
+  // ---- properties matrix --------------------------------------------------
+  const props = [
+    ["Veritate",     "yes","yes","yes","yes"],
+    ["protobuf",     "no","no","yes","yes"],
+    ["Cap'n Proto",  "yes","no","yes","yes"],
+    ["FlatBuffers",  "yes","no","yes","partial"],
+    ["JSON",         "no","yes","no","yes"],
+  ];
+  const glyph = { yes:'<span class="yes" title="yes">●</span>', no:'<span class="no" title="no">○</span>', partial:'<span class="partial" title="verified API only">◑</span>' };
+  function renderMatrix() {
+    const tb = document.getElementById("matrix");
+    for (const [name,...cells] of props) {
+      const tr = document.createElement("tr");
+      if (name === "Veritate") tr.className = "v-row";
+      tr.innerHTML = `<td>${name}</td>` + cells.map(c=>`<td>${glyph[c]}</td>`).join("");
+      tb.appendChild(tr);
+    }
+  }
+
+  function fmt(n){ return n.toLocaleString("en-US"); }
+  function strip(s){ return s.replace(/<[^>]+>/g,""); }
+
+  render(); renderTable(); renderSweep(); renderMatrix();
+</script>

@@ -1,0 +1,25 @@
+# Internal crate: pure, portable engine logic for Exavian Veritate.
+# The correctness reference. No `unsafe`, no target-specific intrinsics.
+[package]
+name = "verit-core"
+description = "Internal: portable core engine for Exavian Veritate. Not a public API — depend on `verit`."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../../README.md"
+documentation = "https://docs.rs/verit"
+keywords = ["serialization", "zero-copy", "binary", "schema"]
+categories = ["encoding", "data-structures"]
+# Publishable: `verit` (public) depends on it, and crates.io forbids path-only
+# deps — so it must exist on the registry. It is still "internal": depend on
+# `verit`, not on this crate directly.
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[dev-dependencies]

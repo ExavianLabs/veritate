@@ -1,0 +1,102 @@
+Exavian Veritate — bench example, full output
+Date: 2026-07-19  ·  Machine: DEV (Linux x86-64), rustc/cargo 1.97, --release
+NOTE: dev-machine run, NOT the reference machine of 'VERIT - Benchmarks.md' (2026-07-14, Windows).
+      Orderings are the contract; absolute figures differ by machine. Post-bulk-list-writer.
+Command: cargo run -p verit --release --example bench
+========================================================================
+workload: 2 strings, 2 u32, 10 point structs, 16 u32 codes
+
+--- wire size (bytes) ---
+  veritate (hash-only)      364
+  veritate (inline schema, self-contained)    484
+  protobuf (prost)          268
+  capnp                     360
+  flatbuffers               472
+  json                      376
+
+--- encode (build + serialize, fresh allocations) ---
+  veritate (dynamic Value tree)                     907.6 ns/op
+  veritate (codegen, direct)                         64.3 ns/op
+  protobuf (prost)                                  225.8 ns/op
+  capnp                                             263.4 ns/op
+  flatbuffers                                       850.9 ns/op
+  json (serde)                                     1007.4 ns/op
+
+--- partial access: bytes -> 2 fields (service.len + latency) ---
+  veritate (dynamic)                                 43.7 ns/op
+  veritate (codegen identity fast path)              15.3 ns/op
+  veritate (codegen bounded, untrusted)              15.3 ns/op
+  protobuf (prost, must decode all)                 421.6 ns/op
+  capnp (safe, bounds-checked)                       61.5 ns/op
+  flatbuffers (verified root)                       487.4 ns/op
+  flatbuffers (root_unchecked, unsafe)                2.5 ns/op
+  json (serde, must decode all)                    1345.3 ns/op
+
+--- full scan: bytes -> every field ---
+  veritate (dynamic)                                846.5 ns/op
+  veritate (codegen identity fast path)              29.9 ns/op
+  veritate (codegen bounded, untrusted)              34.7 ns/op
+  veritate (verify once + codegen scan)            1565.4 ns/op
+  protobuf (prost)                                  462.9 ns/op
+  capnp (safe, bounds-checked)                      128.6 ns/op
+  flatbuffers (verified root)                       522.2 ns/op
+  flatbuffers (root_unchecked, unsafe)               56.2 ns/op
+  json (serde)                                     1278.3 ns/op
+
+checksums agree across all formats (2500960)
+
+=== message-shape sweep (safe formats) ===
+
+--- shape: small (1 pt, 2 codes) ---
+  wire size (B): veritate 164  protobuf 74  capnp 160  flatbuffers 148  json 159
+  encode (ns/op):
+      veritate (codegen)                             59.0 ns/op
+      protobuf (prost)                               99.8 ns/op
+      capnp                                         222.9 ns/op
+      flatbuffers                                   401.7 ns/op
+  full scan (ns/op):
+      veritate (codegen)                             29.5 ns/op
+      protobuf (prost)                              142.2 ns/op
+      capnp (safe)                                  117.6 ns/op
+      flatbuffers (verified)                        164.9 ns/op
+  partial access, 2 of 6 fields (ns/op):
+      veritate (codegen)                             14.6 ns/op
+      protobuf (prost)                              139.0 ns/op
+      capnp (safe)                                   55.9 ns/op
+      flatbuffers (verified)                        142.7 ns/op
+
+--- shape: medium (10 pt, 16 codes) ---
+  wire size (B): veritate 364  protobuf 268  capnp 360  flatbuffers 472  json 376
+  encode (ns/op):
+      veritate (codegen)                             65.9 ns/op
+      protobuf (prost)                              255.6 ns/op
+      capnp                                         243.7 ns/op
+      flatbuffers                                   980.5 ns/op
+  full scan (ns/op):
+      veritate (codegen)                             33.3 ns/op
+      protobuf (prost)                              476.0 ns/op
+      capnp (safe)                                  126.9 ns/op
+      flatbuffers (verified)                        544.8 ns/op
+  partial access, 2 of 6 fields (ns/op):
+      veritate (codegen)                             14.4 ns/op
+      protobuf (prost)                              430.3 ns/op
+      capnp (safe)                                   60.6 ns/op
+      flatbuffers (verified)                        470.7 ns/op
+
+--- shape: large (200 pt, 500 codes) ---
+  wire size (B): veritate 5340  protobuf 5034  capnp 5336  flatbuffers 7728  json 6782
+  encode (ns/op):
+      veritate (codegen)                            351.1 ns/op
+      protobuf (prost)                             3894.9 ns/op
+      capnp                                         466.5 ns/op
+      flatbuffers                                 12287.0 ns/op
+  full scan (ns/op):
+      veritate (codegen)                            264.3 ns/op
+      protobuf (prost)                             4901.4 ns/op
+      capnp (safe)                                  451.3 ns/op
+      flatbuffers (verified)                       8367.1 ns/op
+  partial access, 2 of 6 fields (ns/op):
+      veritate (codegen)                             14.5 ns/op
+      protobuf (prost)                             4873.6 ns/op
+      capnp (safe)                                   59.7 ns/op
+      flatbuffers (verified)                       7418.4 ns/op

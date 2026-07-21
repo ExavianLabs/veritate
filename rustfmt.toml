@@ -1,0 +1,14 @@
+edition = "2021"
+max_width = 100
+use_small_heuristics = "Default"
+newline_style = "Unix"
+
+# Generated code is excluded from formatting via `#[rustfmt::skip]` on its `mod`
+# include sites (a stable-channel mechanism; the `ignore` config key is
+# nightly-only). `verit_gen.rs` in particular must stay byte-for-byte equal to
+# `codegen::generate_rust` output — the codegen conformance test depends on it.
+
+# The two options below tidy imports but are nightly-only. Enable them if the
+# project runs `cargo +nightly fmt`; left off so stable `cargo fmt --check` is clean.
+# imports_granularity = "Crate"
+# group_imports = "StdExternalCrate"
