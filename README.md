@@ -1,5 +1,12 @@
 # Exavian Veritate
 
+[![CI](https://github.com/ExavianLabs/veritate/actions/workflows/ci.yml/badge.svg)](https://github.com/ExavianLabs/veritate/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/verit.svg)](https://crates.io/crates/verit)
+[![docs.rs](https://docs.rs/verit/badge.svg)](https://docs.rs/verit)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+![MSRV](https://img.shields.io/badge/MSRV-1.85-informational)
+![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success)
+
 > One serialization format that is actually all three things at once —
 > **zero-copy**, **self-describing**, and **schema-evolvable** — with no
 > `unsafe`, and one wire spec implemented byte-for-byte across six independent
@@ -54,6 +61,12 @@ split or rewritten from one edit point. Detail in
 ## Build & use
 
 ```bash
+cargo add verit               # zero runtime dependencies; --features derive for #[derive(Verit)]
+```
+
+Working in this repo:
+
+```bash
 cargo test --workspace        # engine tests, golden vectors, fuzz, codegen conformance
 cargo run -p verit --release --example bench    # vs protobuf, Cap'n Proto, FlatBuffers, JSON
 ```
@@ -71,7 +84,8 @@ assert_eq!(dump_json(&bytes)?, r#"{"name":"Ada","age":36}"#);   // bytes alone, 
 # Ok::<(), verit::Error>(())
 ```
 
-The `verit` command-line tool (`cargo install --path engine/crates/verit-cli`):
+The `verit` command-line tool (`cargo install verit-cli`, or from this repo
+`cargo install --path engine/crates/verit-cli`):
 
 ```bash
 verit dump   msg.bin    # render a message as JSON, from its bytes alone
@@ -113,6 +127,45 @@ eventstore` runs a small append-only event store that dogfoods the enterprise
 surface end to end — `#[derive(Verit)]` event types, a content-addressed schema
 registry + distribution bundle between "services", a `.vertc` container read
 back zero-copy, and a legacy hash-only event resolved across schema versions.
+
+## Benchmarks at a glance
+
+One workload (a log event: strings, ints, a list of `Point{f64,f64}` structs,
+codes) at three sizes, vs the safe read APIs of protobuf (prost 0.13), Cap'n
+Proto (capnp 0.20), and FlatBuffers (24.3.25, verified `root`). ns/op, best of
+4 calibrated loops; checksums verified identical across formats each run.
+Captured 2026-07-21, AMD EPYC (Genoa), Linux x86-64, rustc 1.97.1, `--release`.
+Full method, variance notes, the untrusted/DoS-bounded rows, and the losses:
+[docs/Benchmarks](docs/Benchmarks/VERIT%20-%20Benchmarks.md).
+
+| shape | metric | **veritate (codegen)** | protobuf | capnp (safe) | flatbuffers (verified) |
+|---|---|---|---|---|---|
+| **small** (164–74 B) | encode | **59** | 100 | 224 | 393 |
+| | full scan | **32** | 166 | 131 | 190 |
+| | partial (2 fields) | **16** | 136 | 60 | 152 |
+| **medium** (364–268 B) | encode | **73** | 237 | 247 | 953 |
+| | full scan | **35** | 427 | 128 | 592 |
+| | partial (2 fields) | **15** | 420 | 58 | 470 |
+| **large** (~5–8 KB) | encode | **351** | 4052 | 546 | 14324 |
+| | full scan | **292** | 5067 | 444 | 8389 |
+| | partial (2 fields) | **15** | 5207 | 62 | 8016 |
+
+Three things to read off the table:
+
+- **Partial access is flat at ~15 ns from 164 B to 5 KB.** Reading 2 fields
+  costs the same whatever the message size, because a read is a bounds-checked
+  indexed load and nothing else is touched. That flat line *is* the zero-copy
+  claim. (Cap'n Proto is likewise flat at ~60 ns; protobuf and FlatBuffers
+  must decode the record, so their cost climbs with size.)
+- **Fastest safe encode and scan at every shape** — with no `unsafe` anywhere
+  and the DoS traversal budget available on the untrusted path (~3–10% cost;
+  see the benchmarks doc for those rows).
+- **Where Veritate loses, plainly: wire size.** protobuf is smaller at every
+  shape (varints beat fixed slots; 268 vs 364 B on the medium record) —
+  Veritate spends those bytes on absolute offsets plus a 32-byte
+  self-describing envelope to buy O(1) access and carried schema identity.
+  For sparse data, packed structs recover most of it (70% smaller blocks,
+  still zero-copy).
 
 ## Documentation
 

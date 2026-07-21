@@ -1,0 +1,74 @@
+# CI for Exavian Veritate (GitHub Actions).
+# Copy to .github/workflows/ci.yml in the published repo.
+#
+# Two jobs: a fast Rust quality gate, and the cross-language proof that is the
+# whole point of the project — five independent implementations re-verified to
+# agree byte-for-byte on every push.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (pinned by rust-toolchain.toml)
+        run: rustup show
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      # `fuzz/` is a standalone workspace (its own empty `[workspace]`), so
+      # `--workspace` here does NOT build or run it — it runs the in-tree
+      # robustness harness (tests/robustness.rs), the deterministic complement
+      # to coverage-guided fuzzing. The cargo-fuzz targets run out of band.
+      - name: Test (engine, golden vectors, robustness, codegen conformance, traversal budget)
+        run: cargo test --workspace
+      - name: Derive feature (off by default; keeps `verit` zero-dep) — clippy + tests
+        run: |
+          cargo clippy -p verit --features derive --all-targets -- -D warnings
+          cargo test -p verit --features derive
+      - name: Reference integration (event store dogfoods derive + registry + container)
+        run: cargo run -p verit --features derive --example eventstore
+      - name: Benchmark builds & runs (evidence, not a gate)
+        run: cargo run -p verit --release --example bench
+
+  cross-language-proof:
+    runs-on: ubuntu-latest
+    needs: rust-gate
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        run: rustup show
+      - uses: actions/setup-go@v5
+        with: { go-version: stable }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      # provides `zig c++` for the header-only C++ port. Third-party action:
+      # pin to a full commit SHA (not just `@v1`) when the public repo goes live,
+      # for supply-chain hygiene. Official actions above are current majors.
+      - uses: mlugg/setup-zig@v1
+        with: { version: "0.13.0" }
+      # python3 and pwsh are preinstalled on ubuntu-latest.
+      - name: Five-language unit suites + interop matrix + byte-identity diff
+        shell: pwsh
+        run: ./deploy/ci/run_all.ps1
+      - name: Emitter conformance (verit build --lang {ts,go,cpp,python} are byte-identical)
+        shell: bash
+        env:
+          CXX: zig c++
+        run: ./deploy/ci/emitter_conformance.sh
+      - name: COBOL (sixth impl, reader + writer) — install GnuCOBOL
+        run: sudo apt-get update && sudo apt-get install -y gnucobol
+      - name: COBOL conformance (read dump_json + id; write reencode == source, vs golden vectors)
+        shell: bash
+        env:
+          COBOL_REQUIRED: "1"
+        run: ./ports/cobol/conformance.sh
