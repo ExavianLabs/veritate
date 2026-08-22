@@ -2,6 +2,10 @@
 //! into one at-rest image, then read back zero-copy (the `mmap`-in-place path).
 //! Each record is handed straight to `Message::parse` out of the container's own
 //! bytes — no per-message copy.
+//!
+//! The container is superseded by the `.verit` file (see `file.rs` and
+//! ADR-0002) and removed in 0.3.0. These tests keep it honest until then.
+#![allow(deprecated)]
 
 use verit::{
     container::{Container, ContainerWriter},

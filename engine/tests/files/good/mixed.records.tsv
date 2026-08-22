@@ -1,0 +1,5 @@
+# record_id	schema_id	dump_json
+1	9c84d0be48d1351dcc83b09976c7b019	{"x":1,"y":1}
+2	99eaa82dc908af71a831dcdaeb00d6dd	{"name":"Ada","age":36,"tags":["math"]}
+3	449cbfcf11b4fadcc7691f2062fd0fd2	{"name":"Grace","age":45}
+4	9c84d0be48d1351dcc83b09976c7b019	{"x":-2,"y":7}

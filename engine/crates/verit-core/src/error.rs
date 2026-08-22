@@ -55,6 +55,42 @@ pub enum Error {
     /// A `.vertc` container file is malformed: bad magic/version, an index
     /// pointing out of bounds, a misaligned or overlapping record, etc.
     BadContainer(&'static str),
+    /// A `.verit` file is structurally malformed: bad magic or version, a
+    /// nonzero reserved field, an index entry pointing outside the record
+    /// region, a misaligned offset, and so on.
+    BadFile(&'static str),
+    /// The `.verit` file sets a bit in `required_features` that this build does
+    /// not implement, so it cannot be read correctly (File Format
+    /// Specification §3.1). Unknown *optional* feature bits are ignored, not
+    /// reported here.
+    UnsupportedFileFeature(u32),
+    /// No valid footer was found anywhere in a `.verit` file, so no committed
+    /// state is recoverable — the file was destroyed, not merely torn.
+    NoValidFooter,
+    /// A `.verit` file's index references a schema id its schema section does
+    /// not contain, so the file is not self-contained.
+    MissingSchema(u128),
+    /// Another writer already holds this file's advisory lock. The format
+    /// allows one writer and many readers (File Format Specification §7.3);
+    /// concurrent writers are undefined, so this refuses rather than racing.
+    /// Carries the lock file's path — delete it by hand if a previous writer
+    /// was killed.
+    AlreadyLocked(String),
+    /// A record's bytes do not match the CRC-32 the file stored for it — bit
+    /// rot, or a tampered record. Only reachable on a file written with
+    /// per-record checksums (`OPT_RECORD_CRC`). Names the record's stable id
+    /// rather than its position, since positions shift.
+    ChecksumMismatch {
+        /// The record's stable id.
+        id: u64,
+        /// What the file says the CRC should be.
+        expected: u32,
+        /// What the bytes actually hash to.
+        found: u32,
+    },
+    /// The underlying I/O operation failed. Carried as a string so `Error`
+    /// stays `Clone + PartialEq` (`std::io::Error` is neither).
+    Io(String),
     /// Internal invariant violation (a bug in this library).
     Internal(&'static str),
 }
@@ -101,11 +137,39 @@ impl fmt::Display for Error {
             }
             Error::MessageTooLarge => write!(f, "message exceeds 4 GiB limit"),
             Error::BadContainer(s) => write!(f, "bad container: {s}"),
+            Error::BadFile(s) => write!(f, "bad .verit file: {s}"),
+            Error::UnsupportedFileFeature(bits) => write!(
+                f,
+                ".verit file requires feature bits {bits:#010x} this build does not implement"
+            ),
+            Error::NoValidFooter => {
+                write!(f, "no valid footer in .verit file (no recoverable commit)")
+            }
+            Error::MissingSchema(id) => write!(
+                f,
+                ".verit file index references schema {id:#034x}, which its schema section does not contain"
+            ),
+            Error::ChecksumMismatch { id, expected, found } => write!(
+                f,
+                "record {id} fails its checksum: file says {expected:#010x}, bytes hash to {found:#010x}"
+            ),
+            Error::AlreadyLocked(p) => write!(
+                f,
+                "another writer holds this .verit file (lock: {p}); \
+                 one writer at a time, many readers"
+            ),
+            Error::Io(s) => write!(f, "i/o error: {s}"),
             Error::Internal(s) => write!(f, "internal error: {s}"),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Error {
+        Error::Io(e.to_string())
+    }
+}
 
 pub type Result<T> = std::result::Result<T, Error>;

@@ -2,13 +2,44 @@
 
 A second, independent implementation of the Veritate wire format, written from
 [the Wire Specification](../../docs/Architecture/VERIT%20-%20Wire%20Specification.md) to prove the spec is unambiguous. Pure standard
-library (`hashlib`, `struct`) — no dependencies, one file
+library (`hashlib`, `os`, `struct`, `zlib`) — no dependencies, one file
 ([veritate.py](veritate.py)).
 
 It interoperates with the Rust implementation **byte-for-byte**: identical
 canonical schema encodings, identical 128-bit SHA-256 schema ids, and — for
 the same logical value in the same field order — identical message bytes.
 Each implementation reads the other's output.
+
+## The `.verit` file format
+
+This port **reads and writes** `.verit` files (`VRTF`) as well as bare messages
+— one self-contained file holding many records plus the schemas to read them.
+
+```python
+import veritate as v
+
+f = v.FileView.open_path("events.verit")
+print(len(f), f.generation, f.next_record_id)
+for i in range(len(f)):
+    print(f.record(i).id, f.dump_json(i))     # from the file's bytes alone
+
+# tail from a checkpoint — a binary search, not a scan
+for r in f.records_after(last_seen_id):
+    ...
+
+# writing: `append` returns the stable record id to checkpoint against
+w = v.FileWriter.open_or_create("events.verit")
+rid = w.append(schema, {1: 42, 2: "hello"})
+w.commit()                 # atomic; a crash mid-commit rolls back
+w.purge_ids([old_id])      # remove AND erase (plain removal only unlinks)
+```
+
+Proven against the committed corpus — `good/`, `torn/`, `bad/`, plus a
+byte-identity rebuild of every generation-1 file:
+
+```sh
+python3 ports/python/files.py verify engine/tests/files
+```
 
 ## What it covers
 

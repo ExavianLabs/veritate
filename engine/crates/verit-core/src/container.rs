@@ -6,6 +6,18 @@
 //! keep every record's internal 8-byte fields aligned once the file is mapped.
 //! The container does exactly that and nothing more:
 //!
+//! # Superseded
+//!
+//! **This module is superseded by [`crate::file`] (the `.verit` file) and is
+//! removed in 0.3.0.** See
+//! [ADR-0002](https://github.com/exavianlabs/veritate/blob/main/docs/decisions/ADR-0002%20-%20The%20verit%20File%20Format.md).
+//!
+//! A `.vertc` container is a record array: it has no schema section, so it is
+//! **not** interpretable without an out-of-band registry — the one property a
+//! file format exists to provide. `.verit` adds that section (each schema stored
+//! once, records hash-only), plus crash-safe appends, removal, and compaction.
+//! Migrate with [`FileBuilder`](crate::FileBuilder).
+//!
 //! ```text
 //! ┌─ header (32 B, 8-aligned) ─────────────────────────────────────────────┐
 //! │ 0  "VRTC"        magic                                                   │
@@ -32,6 +44,8 @@
 //! zero-dep) — map the file with your platform's facility, or `std::fs::read`
 //! it, and pass the `&[u8]`.
 
+#![allow(deprecated)]
+
 use crate::error::{Error, Result};
 
 /// Container file magic: "VRTC" + this reader/writer implements version 1.
@@ -52,6 +66,7 @@ fn align_up(x: usize, a: usize) -> usize {
 /// is a self-contained `Vec<u8>` you write to a file (and later `mmap`).
 ///
 /// ```
+/// # #![allow(deprecated)]
 /// # use verit_core::container::{ContainerWriter, Container};
 /// let mut w = ContainerWriter::new();
 /// w.add(b"\x00message-a");
@@ -63,6 +78,12 @@ fn align_up(x: usize, a: usize) -> usize {
 /// assert_eq!(c.get(1).unwrap(), b"\x01message-b");
 /// ```
 #[derive(Default)]
+#[deprecated(
+    since = "0.2.0",
+    note = "superseded by the `.verit` file: use `FileBuilder` (in memory) or `FileWriter` (on disk). \
+            A `.vertc` container carries no schema section, so it cannot be read without an \
+            out-of-band registry. Removed in 0.3.0 — see ADR-0002."
+)]
 pub struct ContainerWriter {
     buf: Vec<u8>,
     // (absolute offset, unpadded length) per record.
@@ -124,6 +145,12 @@ impl ContainerWriter {
 /// validates the header and the whole index up front, so every later
 /// [`get`](Container::get) is a bounds-free slice.
 #[derive(Clone, Debug)]
+#[deprecated(
+    since = "0.2.0",
+    note = "superseded by the `.verit` file: use `FileView`. A `.vertc` container carries no \
+            schema section, so it cannot be read without an out-of-band registry. \
+            Removed in 0.3.0 — see ADR-0002."
+)]
 pub struct Container<'a> {
     buf: &'a [u8],
     index_offset: usize,

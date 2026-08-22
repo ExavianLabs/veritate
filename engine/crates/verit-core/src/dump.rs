@@ -19,7 +19,30 @@ const MAX_DUMP_DEPTH: u32 = 128;
 pub fn dump_json(buf: &[u8]) -> Result<String> {
     let msg = Message::parse(buf)?;
     let schema = msg.writer_schema()?.ok_or(Error::NoInlineSchema)?;
-    let resolver = Resolver::identity(&schema)?;
+    dump_with_schema(&msg, &schema)
+}
+
+/// Render a **hash-only** message using a writer schema supplied from outside
+/// the message — a registry, or a `.verit` file's schema section. Same output
+/// as [`dump_json`]; the difference is only where the schema came from.
+///
+/// Records inside a `.verit` file are hash-only by design (the file stores each
+/// schema once), so this is the entry point the file layer and `verit cat` use.
+/// The schema id is checked against the message's, so a mismatched schema is
+/// refused rather than used to misread the bytes.
+pub fn dump_json_with(schema: &Schema, buf: &[u8]) -> Result<String> {
+    let msg = Message::parse(buf)?;
+    if msg.schema_id() != schema.id() {
+        return Err(Error::SchemaIdMismatch {
+            message: msg.schema_id(),
+            expected: schema.id(),
+        });
+    }
+    dump_with_schema(&msg, schema)
+}
+
+fn dump_with_schema(msg: &Message<'_>, schema: &Schema) -> Result<String> {
+    let resolver = Resolver::identity(schema)?;
     // `dump_json` walks the entire message, so it is bounded by default: a
     // crafted offset-aliasing message trips TraversalBudgetExceeded rather than
     // doing work super-linear in the buffer. The depth limit below still guards
@@ -27,7 +50,7 @@ pub fn dump_json(buf: &[u8]) -> Result<String> {
     let budget = Budget::new(msg.suggested_budget());
     let root = msg.root_bounded(&resolver, &budget)?;
     let mut out = String::new();
-    write_struct(&mut out, &schema, &root, 0)?;
+    write_struct(&mut out, schema, &root, 0)?;
     Ok(out)
 }
 

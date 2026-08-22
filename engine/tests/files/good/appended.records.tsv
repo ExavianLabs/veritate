@@ -1,0 +1,4 @@
+# record_id	schema_id	dump_json
+1	9c84d0be48d1351dcc83b09976c7b019	{"x":0,"y":0}
+2	9c84d0be48d1351dcc83b09976c7b019	{"x":1,"y":10}
+3	9c84d0be48d1351dcc83b09976c7b019	{"x":2,"y":20}

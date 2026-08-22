@@ -3,7 +3,7 @@
 # without pulling the CLI into the library's dependency graph.
 [package]
 name = "verit-cli"
-description = "The `verit` command-line tool for Exavian Veritate: dump, id, verify, gen, build."
+description = "The `verit` command-line tool for Exavian Veritate: ls, dump, verify, pack, unpack, compact, id, gen, build."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

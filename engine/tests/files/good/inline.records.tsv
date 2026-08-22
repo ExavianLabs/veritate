@@ -1,0 +1,3 @@
+# record_id	schema_id	dump_json
+1	9c84d0be48d1351dcc83b09976c7b019	{"x":9,"y":9}
+2	99eaa82dc908af71a831dcdaeb00d6dd	{"name":"Inline","age":1,"tags":[]}

@@ -483,7 +483,155 @@ impl<'b, 'r> ListReader<'b, 'r> {
     pub fn iter(&self) -> impl Iterator<Item = Result<Ref<'b, 'r>>> + '_ {
         (0..self.count).map(move |i| self.get(i))
     }
+
+    /// Borrow a `list<u8>` as a slice of the message buffer — no copy, no
+    /// conversion.
+    ///
+    /// `u8` is the one numeric element type with no endianness and no
+    /// alignment to satisfy, so it is the only one that can be handed back as a
+    /// borrow. Every wider type needs a little-endian decode, which safe Rust
+    /// cannot do in place; use the `copy_*` / `to_vec_*` methods for those.
+    pub fn as_u8_slice(&self) -> Result<&'b [u8]> {
+        match &self.elem.load {
+            Load::Num {
+                from: NumKind::U8,
+                to: NumKind::U8,
+            } if self.elem.stride == 1 => {
+                get_slice(self.buf, self.elems_base, self.count as u64, self.budget)
+            }
+            other => Err(Error::TypeMismatch {
+                expected: "list<u8>".into(),
+                got: elem_kind(other).into(),
+            }),
+        }
+    }
 }
+
+/// Name an element plan for a type-mismatch error.
+fn elem_kind(load: &Load) -> &'static str {
+    match load {
+        Load::Bool => "list<bool>",
+        Load::Num { to, .. } => match to {
+            NumKind::U8 => "list<u8>",
+            NumKind::U16 => "list<u16>",
+            NumKind::U32 => "list<u32>",
+            NumKind::U64 => "list<u64>",
+            NumKind::I8 => "list<i8>",
+            NumKind::I16 => "list<i16>",
+            NumKind::I32 => "list<i32>",
+            NumKind::I64 => "list<i64>",
+            NumKind::F32 => "list<f32>",
+            NumKind::F64 => "list<f64>",
+        },
+        Load::Enum => "list<enum>",
+        Load::Str => "list<string>",
+        Load::Bytes => "list<bytes>",
+        Load::Struct(_) => "list<struct>",
+        Load::List(_) => "list<list>",
+        Load::Map(_) => "list<map>",
+        Load::Union(_) => "list<union>",
+    }
+}
+
+/// Bulk readers for numeric lists — the read-side peer of the bulk list
+/// *writer* fast path (ADR-0010).
+///
+/// A `list<f32>` of 1,536 elements is the shape that matters here (an embedding
+/// vector), and reading it element-at-a-time through [`Ref`] pays a match and a
+/// bounds check per element. These methods take one bounds check and one budget
+/// charge for the whole run, then decode in a tight loop the optimiser can
+/// vectorize.
+///
+/// Widening still works: a `list<u16>` written by an older schema reads through
+/// `copy_u32` into a reader that widened the field, at the cost of falling back
+/// to the per-element path.
+macro_rules! bulk_num {
+    ($ty:ty, $kind:ident, $variant:ident, $copy:ident, $to_vec:ident, $name:literal) => {
+        impl<'b, 'r> ListReader<'b, 'r> {
+            #[doc = concat!("Bulk-copy a `", $name, "` list into `out`, returning how many elements were written.")]
+            ///
+            /// Copies `min(len(), out.len())` elements — a short `out` is not an
+            /// error, so a caller can read a prefix deliberately.
+            pub fn $copy(&self, out: &mut [$ty]) -> Result<usize> {
+                const WIDTH: usize = std::mem::size_of::<$ty>();
+                let Load::Num { from, to } = &self.elem.load else {
+                    return Err(Error::TypeMismatch {
+                        expected: concat!("list<", $name, ">").into(),
+                        got: elem_kind(&self.elem.load).into(),
+                    });
+                };
+                if *to != NumKind::$kind {
+                    return Err(Error::TypeMismatch {
+                        expected: concat!("list<", $name, ">").into(),
+                        got: elem_kind(&self.elem.load).into(),
+                    });
+                }
+                let n = (self.count as usize).min(out.len());
+                if n == 0 {
+                    return Ok(0);
+                }
+
+                // Fast path: the writer stored exactly this type, packed at its
+                // natural stride. One range check and one budget charge for the
+                // whole run, then a straight little-endian decode.
+                if *from == NumKind::$kind && self.elem.stride as usize == WIDTH {
+                    let span = (n as u64) * WIDTH as u64;
+                    let bytes = get_slice(self.buf, self.elems_base, span, self.budget)?;
+                    for (slot, chunk) in out.iter_mut().zip(bytes.chunks_exact(WIDTH)) {
+                        *slot = <$ty>::from_le_bytes(chunk.try_into().unwrap());
+                    }
+                    return Ok(n);
+                }
+
+                // Slow path: the writer used a narrower type and the reader
+                // widened it, so each element needs converting.
+                for (i, slot) in out.iter_mut().enumerate().take(n) {
+                    let at = self.elems_base + i as u64 * self.elem.stride as u64;
+                    *slot = match num_ref(*to, read_wide(self.buf, at, *from, self.budget)?)? {
+                        Ref::$variant(x) => x,
+                        _ => return Err(Error::Internal("num kind mismatch in bulk list read")),
+                    };
+                }
+                Ok(n)
+            }
+
+            #[doc = concat!("Read a whole `", $name, "` list into a new `Vec`.")]
+            ///
+            /// Allocates once, at the exact length. Prefer
+            #[doc = concat!("[`", stringify!($copy), "`](Self::", stringify!($copy), ")")]
+            /// with a reused buffer on a hot path.
+            pub fn $to_vec(&self) -> Result<Vec<$ty>> {
+                // `count` is attacker-controlled, so the elements are proven to
+                // be inside the buffer *before* anything is sized by it — a
+                // forged count must fail on arithmetic, not on an OOM kill
+                // (File Format Specification §10, wire spec §5).
+                let span = (self.count as u64)
+                    .checked_mul(self.elem.stride as u64)
+                    .ok_or(Error::OutOfBounds)?;
+                get_slice(self.buf, self.elems_base, span, None)?;
+
+                let mut out: Vec<$ty> = Vec::new();
+                out.try_reserve_exact(self.count as usize)
+                    .map_err(|_| Error::OutOfBounds)?;
+                out.resize(self.count as usize, <$ty>::default());
+                let n = self.$copy(&mut out)?;
+                out.truncate(n);
+                Ok(out)
+            }
+        }
+    };
+}
+
+bulk_num!(u8, U8, U8, copy_u8, to_vec_u8, "u8");
+bulk_num!(u16, U16, U16, copy_u16, to_vec_u16, "u16");
+bulk_num!(u32, U32, U32, copy_u32, to_vec_u32, "u32");
+bulk_num!(u64, U64, U64, copy_u64, to_vec_u64, "u64");
+bulk_num!(i8, I8, I8, copy_i8, to_vec_i8, "i8");
+bulk_num!(i16, I16, I16, copy_i16, to_vec_i16, "i16");
+bulk_num!(i32, I32, I32, copy_i32, to_vec_i32, "i32");
+bulk_num!(i64, I64, I64, copy_i64, to_vec_i64, "i64");
+bulk_num!(f32, F32, F32, copy_f32, to_vec_f32, "f32");
+bulk_num!(f64, F64, F64, copy_f64, to_vec_f64, "f64");
 
 /// A `map<K, V>` read lazily from the buffer. Entries are stored sorted by key
 /// (canonical order), so [`get`](MapReader::get) yields them in that order.

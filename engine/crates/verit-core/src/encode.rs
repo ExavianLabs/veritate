@@ -201,6 +201,7 @@ impl<'s> Encoder<'s> {
                         (Type::String, Value::Str(_))
                             | (Type::Bytes, Value::Bytes(_))
                             | (Type::List(_), Value::List(_))
+                            | (Type::List(_), Value::Scalars(_))
                             | (Type::Struct(_), Value::Struct(_))
                             | (Type::Map(_, _), Value::Map(_))
                             | (Type::Union(_), Value::Union(..))
@@ -273,6 +274,7 @@ impl<'s> Encoder<'s> {
                         (Type::String, Value::Str(_))
                             | (Type::Bytes, Value::Bytes(_))
                             | (Type::List(_), Value::List(_))
+                            | (Type::List(_), Value::Scalars(_))
                             | (Type::Struct(_), Value::Struct(_))
                             | (Type::Map(_, _), Value::Map(_))
                             | (Type::Union(_), Value::Union(..))
@@ -349,6 +351,7 @@ impl<'s> Encoder<'s> {
             (Type::Bytes, Value::Bytes(b)) => self.write_blob(b),
             (Type::Struct(i), Value::Struct(fields)) => self.write_struct(*i, fields),
             (Type::List(elem), Value::List(items)) => self.write_list(elem, items),
+            (Type::List(elem), Value::Scalars(runs)) => self.write_scalar_list(elem, runs),
             (Type::Map(k, v), Value::Map(entries)) => self.write_map(k, v, entries),
             (Type::Union(variants), Value::Union(tag, inner)) => {
                 self.write_union(variants, *tag, inner)
@@ -451,6 +454,74 @@ impl<'s> Encoder<'s> {
         let off = self.pad_to(4)?;
         self.buf.extend_from_slice(&len.to_le_bytes());
         self.buf.extend_from_slice(bytes);
+        self.pos()?;
+        Ok(off)
+    }
+
+    /// Write a `list<scalar>` from native values — the bulk peer of
+    /// [`write_list`](Self::write_list).
+    ///
+    /// Produces exactly the bytes `write_list` would for the equivalent
+    /// `Value::List`: `u32 count`, alignment padding, then the elements packed
+    /// at their natural stride. The difference is only that the caller did not
+    /// have to build a `Value` per element, and the run is appended in one pass
+    /// the optimiser can vectorize.
+    fn write_scalar_list(&mut self, elem: &Type, runs: &crate::value::Scalars) -> Result<u32> {
+        use crate::value::Scalars;
+        let count = u32::try_from(runs.len()).map_err(|_| Error::MessageTooLarge)?;
+        let (_, elem_align, kind) = elem_info(self.schema, elem);
+        if !matches!(kind, ElemKind::Scalar) {
+            return Err(type_mismatch(
+                self.schema,
+                elem,
+                &Value::Scalars(runs.clone()),
+            ));
+        }
+        let off = self.pad_to(4)?;
+        self.buf.extend_from_slice(&count.to_le_bytes());
+        self.pad_to(elem_align)?;
+
+        // Each arm must match `push_scalar`'s bytes for that (Type, Value) pair
+        // exactly — the golden vectors are the proof that it does.
+        macro_rules! run {
+            ($values:expr) => {{
+                self.buf
+                    .reserve($values.len() * std::mem::size_of_val(&$values[0]));
+                for x in $values {
+                    self.buf.extend_from_slice(&x.to_le_bytes());
+                }
+            }};
+        }
+        match (elem, runs) {
+            (Type::Bool, Scalars::Bool(v)) => {
+                self.buf.reserve(v.len());
+                for x in v {
+                    self.buf.push(*x as u8);
+                }
+            }
+            (Type::U8, Scalars::U8(v)) => self.buf.extend_from_slice(v),
+            (Type::I8, Scalars::I8(v)) => {
+                self.buf.reserve(v.len());
+                for x in v {
+                    self.buf.push(*x as u8);
+                }
+            }
+            (Type::U16, Scalars::U16(v)) => run!(v),
+            (Type::U32, Scalars::U32(v)) => run!(v),
+            (Type::U64, Scalars::U64(v)) => run!(v),
+            (Type::I16, Scalars::I16(v)) => run!(v),
+            (Type::I32, Scalars::I32(v)) => run!(v),
+            (Type::I64, Scalars::I64(v)) => run!(v),
+            (Type::F32, Scalars::F32(v)) => run!(v),
+            (Type::F64, Scalars::F64(v)) => run!(v),
+            _ => {
+                return Err(type_mismatch(
+                    self.schema,
+                    elem,
+                    &Value::Scalars(runs.clone()),
+                ))
+            }
+        }
         self.pos()?;
         Ok(off)
     }

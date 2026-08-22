@@ -1,0 +1,9 @@
+# file	expected_generation	expected_records
+torn-in-records	2	2
+torn-at-schema-start	2	2
+torn-in-schema	2	2
+torn-at-index-start	2	2
+torn-in-index	2	2
+torn-at-footer-start	2	2
+torn-in-footer	2	2
+torn-one-byte-short	2	2

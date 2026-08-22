@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -1967,4 +1968,504 @@ inline std::string dump_json(const uint8_t* buf, size_t len) {
 }
 inline std::string dump_json(const std::vector<uint8_t>& b) { return dump_json(b.data(), b.size()); }
 
+// ---------------------------------------------------------------------------
+// The `.verit` file (VRTF) — see the File Format Specification
+// ---------------------------------------------------------------------------
+//
+// One self-contained, appendable file holding many messages plus the schemas to
+// read them. Reads are zero-copy: get() returns a (ptr,len) view into the image.
+//
+// FileView and FileBuilder are pure memory — no I/O, so they work over an mmap
+// you manage yourself. On-disk mutation (append/commit/compact with fsync) is
+// deferred per ADR-0002 §6, which stages writers by demand.
+
+constexpr const char* FILE_MAGIC = "VRTF";
+constexpr uint8_t FILE_VERSION = 1;
+constexpr size_t FILE_HEADER_LEN = 32;
+// One cache line, with eight reserved bytes so the next footer field does not
+// require a version bump.
+constexpr size_t FOOTER_LEN = 64;
+// id(8) + offset(8) + length(8) + schema_id(16).
+constexpr size_t INDEX_ENTRY_LEN = 40;
+// Record ids start at 1, so 0 is available as "no record".
+constexpr uint64_t FIRST_RECORD_ID = 1;
+constexpr const char* BUNDLE_MAGIC = "VRSB";
+constexpr uint8_t BUNDLE_VERSION = 1;
+constexpr size_t BUNDLE_HEADER_LEN = 12;
+constexpr uint64_t FILE_ALIGN = 8;
+
+// CRC-32 (IEEE, reflected, poly 0xEDB88320) — the footer's commit check.
+// Bitwise rather than table-driven: it only ever covers the 56-byte footer
+// prefix, and the loop is trivially portable.
+inline uint32_t crc32_file(const uint8_t* data, size_t len) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= data[i];
+        for (int k = 0; k < 8; k++) {
+            uint32_t mask = -(crc & 1u);
+            crc = (crc >> 1) ^ (0xEDB88320u & mask);
+        }
+    }
+    return ~crc;
+}
+
+inline uint64_t file_align_up(uint64_t x) { return (x + FILE_ALIGN - 1) & ~(FILE_ALIGN - 1); }
+
+// One index entry: a record's identity, extent, and schema.
+struct FileRecord {
+    // Monotonic, never reused, preserved across removal and compaction —
+    // unlike its position.
+    uint64_t id = 0;
+    uint64_t offset = 0;
+    uint64_t length = 0;
+    Id schema_id{};
+};
+
+// The authoritative statement of a file's committed state (spec §7).
+struct FileFooter {
+    uint64_t generation = 0;
+    uint64_t index_offset = 0;
+    uint64_t schema_offset = 0;
+    uint32_t schema_len = 0;
+    uint32_t record_count = 0;
+    uint64_t file_len = 0;
+    // Persisted rather than derived: deriving it as max+1 would reissue an id
+    // after the highest-id record is removed.
+    uint64_t next_record_id = 0;
+};
+
+inline std::vector<uint8_t> encode_file_footer(const FileFooter& f) {
+    std::vector<uint8_t> b(FOOTER_LEN, 0);
+    put_uint(b, 0, f.generation, 8);
+    put_uint(b, 8, f.index_offset, 8);
+    put_uint(b, 16, f.schema_offset, 8);
+    put_uint(b, 24, f.schema_len, 4);
+    put_uint(b, 28, f.record_count, 4);
+    put_uint(b, 32, f.file_len, 8);
+    put_uint(b, 40, f.next_record_id, 8);
+    // b[48..56] reserved, stays zero.
+    put_uint(b, 56, crc32_file(b.data(), 56), 4);
+    std::memcpy(b.data() + 60, FILE_MAGIC, 4);
+    return b;
+}
+
+// A footer candidate at absolute offset `at`, accepted only if the trailing
+// magic, the CRC, the zero reserved field, and the self-referential
+// file_len == at + FOOTER_LEN all agree. That last check pins a footer to its
+// own position, so VRTF bytes inside record data cannot be mistaken for one.
+inline bool decode_file_footer_at(const uint8_t* buf, size_t len, uint64_t at, FileFooter& out) {
+    if (at + FOOTER_LEN > len) return false;
+    const uint8_t* f = buf + at;
+    if (std::memcmp(f + 60, FILE_MAGIC, 4) != 0) return false;
+    if (uint32_t(get_uint(f, 56, 4)) != crc32_file(f, 56)) return false;
+    if (get_uint(f, 48, 8) != 0) return false;
+    uint64_t file_len = get_uint(f, 32, 8);
+    if (file_len != at + FOOTER_LEN) return false;
+    out.generation = get_uint(f, 0, 8);
+    out.index_offset = get_uint(f, 8, 8);
+    out.schema_offset = get_uint(f, 16, 8);
+    out.schema_len = uint32_t(get_uint(f, 24, 4));
+    out.record_count = uint32_t(get_uint(f, 28, 4));
+    out.file_len = file_len;
+    out.next_record_id = get_uint(f, 40, 8);
+    return true;
+}
+
+inline std::vector<uint8_t> file_header_bytes() {
+    std::vector<uint8_t> h(FILE_HEADER_LEN, 0);
+    std::memcpy(h.data(), FILE_MAGIC, 4);
+    h[4] = FILE_VERSION;
+    return h;
+}
+
+// Decode a VRSB schema bundle. Every schema is decoded from its canonical bytes
+// and its id recomputed, so a tampered bundle is rejected rather than trusted.
+inline std::map<Id, Schema> parse_bundle(const uint8_t* data, size_t len) {
+    if (len < BUNDLE_HEADER_LEN) throw Error("schema bundle truncated");
+    if (std::memcmp(data, BUNDLE_MAGIC, 4) != 0) throw Error("bad schema-bundle magic");
+    if (data[4] != BUNDLE_VERSION) throw Error("unsupported schema-bundle version");
+    size_t count = size_t(get_uint(data, 8, 4));
+    std::map<Id, Schema> out;
+    size_t pos = BUNDLE_HEADER_LEN;
+    for (size_t i = 0; i < count; i++) {
+        if (pos + 4 > len) throw Error("schema bundle truncated");
+        size_t n = size_t(get_uint(data, pos, 4));
+        pos += 4;
+        if (pos + n > len) throw Error("schema bundle entry out of bounds");
+        std::vector<uint8_t> canon(data + pos, data + pos + n);
+        Schema s = Schema::from_canonical(canon);
+        out.emplace(s.id, s);
+        pos += n;
+    }
+    if (pos != len) throw Error("trailing bytes after schema bundle");
+    return out;
+}
+
+// Serialize schemas into a VRSB bundle, ordered by id so the bytes are
+// deterministic. Id is big-endian, so std::map's ordering IS ordering by the
+// u128 value.
+inline std::vector<uint8_t> to_bundle(const std::map<Id, Schema>& schemas) {
+    std::vector<uint8_t> out;
+    out.insert(out.end(), BUNDLE_MAGIC, BUNDLE_MAGIC + 4);
+    out.push_back(BUNDLE_VERSION);
+    out.insert(out.end(), {0, 0, 0});
+    push_uint(out, schemas.size(), 4);
+    for (const auto& kv : schemas) {
+        push_uint(out, kv.second.canonical.size(), 4);
+        out.insert(out.end(), kv.second.canonical.begin(), kv.second.canonical.end());
+    }
+    return out;
+}
+
+// A read-only, zero-copy view over a .verit file image.
+//
+// open() validates the header, footer, schema section, and every index entry up
+// front, so each later get() is a bounds-free view.
+class FileView {
+public:
+    const uint8_t* buf = nullptr;
+    size_t buf_len = 0;
+    FileFooter footer;
+    std::map<Id, Schema> schemas;
+
+    static FileView open(const uint8_t* buf, size_t len) {
+        FileView v;
+        v.buf = buf;
+        v.buf_len = len;
+        v.check_header();
+        if (len < FILE_HEADER_LEN + FOOTER_LEN) throw Error("truncated");
+        v.footer = v.find_footer();
+        const FileFooter& f = v.footer;
+
+        // Geometry (spec §6, §7).
+        if (f.file_len > len) throw Error("bad .verit file: footer claims more bytes than the image has");
+        if (f.schema_offset % FILE_ALIGN != 0 || f.index_offset % FILE_ALIGN != 0)
+            throw Error("bad .verit file: misaligned schema or index offset");
+        if (f.schema_offset < FILE_HEADER_LEN)
+            throw Error("bad .verit file: schema section overlaps the header");
+        uint64_t schema_end = f.schema_offset + f.schema_len;
+        if (schema_end < f.schema_offset || schema_end > f.index_offset)
+            throw Error("bad .verit file: schema section overlaps the index");
+        // record_count is attacker-controlled: proven by arithmetic before
+        // anything is allocated or indexed (spec §10).
+        uint64_t index_bytes = uint64_t(f.record_count) * INDEX_ENTRY_LEN;
+        uint64_t index_end = f.index_offset + index_bytes;
+        if (index_end < f.index_offset || index_end != f.file_len - FOOTER_LEN)
+            throw Error("bad .verit file: index does not end at the footer");
+
+        v.schemas = parse_bundle(buf + f.schema_offset, size_t(schema_end - f.schema_offset));
+
+        // Every entry, once (spec §6).
+        uint64_t prev_id = 0;
+        for (size_t i = 0; i < v.size(); i++) {
+            FileRecord r = v.record(i);
+            if (r.id == 0) throw Error("bad .verit file: record id 0 is reserved");
+            if (r.id <= prev_id) throw Error("bad .verit file: record ids are not strictly ascending");
+            prev_id = r.id;
+            if (r.offset % FILE_ALIGN != 0) throw Error("bad .verit file: misaligned record");
+            if (r.offset < FILE_HEADER_LEN) throw Error("bad .verit file: record overlaps the header");
+            uint64_t end = r.offset + r.length;
+            if (end < r.offset || end > f.schema_offset)
+                throw Error("bad .verit file: record outside the record region");
+            if (v.schemas.find(r.schema_id) == v.schemas.end())
+                throw Error("bad .verit file: index references schema " + id_hex(r.schema_id) +
+                            ", which its schema section does not contain");
+        }
+        if (f.next_record_id <= prev_id)
+            throw Error("bad .verit file: next_record_id does not exceed every record id");
+        return v;
+    }
+
+    static FileView open(const std::vector<uint8_t>& b) { return open(b.data(), b.size()); }
+
+    size_t size() const { return footer.record_count; }
+    bool empty() const { return footer.record_count == 0; }
+    uint64_t generation() const { return footer.generation; }
+    uint64_t next_record_id() const { return footer.next_record_id; }
+    uint64_t file_len() const { return footer.file_len; }
+
+    FileRecord record(size_t i) const {
+        if (i >= size()) throw Error("list index out of bounds");
+        size_t base = size_t(footer.index_offset) + i * INDEX_ENTRY_LEN;
+        FileRecord r;
+        r.id = get_uint(buf, base, 8);
+        r.offset = get_uint(buf, base + 8, 8);
+        r.length = get_uint(buf, base + 16, 8);
+        // The index stores the schema id little-endian, like every other
+        // multi-byte integer on the wire; Id is big-endian here, exactly as
+        // Message::parse handles the header.
+        for (int k = 0; k < 16; k++) r.schema_id[size_t(k)] = buf[base + 24 + 15 - size_t(k)];
+        return r;
+    }
+
+    // Record i's raw message bytes, borrowing the image.
+    std::pair<const uint8_t*, size_t> get(size_t i) const {
+        FileRecord r = record(i);
+        return {buf + r.offset, size_t(r.length)};
+    }
+
+    // Read from the index — no record bytes are touched, so filtering a large
+    // mapped file by type stays in one contiguous region.
+    Id schema_id_of(size_t i) const { return record(i).schema_id; }
+
+    const Schema& schema_of(size_t i) const {
+        auto it = schemas.find(schema_id_of(i));
+        if (it == schemas.end()) throw Error("schema missing from the file's schema section");
+        return it->second;
+    }
+
+    Message message_at(size_t i) const {
+        auto [p, n] = get(i);
+        return Message::parse(p, n);
+    }
+
+    // The position of the record with this id, or size() if absent.
+    //
+    // A binary search: ids ascend with the index (appends are monotonic and
+    // neither removal nor compaction reorders), and open() proved it.
+    size_t find_by_id(uint64_t id) const {
+        size_t lo = 0, hi = size();
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            uint64_t mid_id = record(mid).id;
+            if (mid_id == id) return mid;
+            if (mid_id < id) lo = mid + 1; else hi = mid;
+        }
+        return size();
+    }
+
+    // Every record whose id exceeds `id`, in order — a tailing reader's
+    // "everything since my checkpoint". Pass 0 for the whole file.
+    std::vector<FileRecord> records_after(uint64_t id) const {
+        size_t lo = 0, hi = size();
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (record(mid).id <= id) lo = mid + 1; else hi = mid;
+        }
+        std::vector<FileRecord> out;
+        for (size_t i = lo; i < size(); i++) out.push_back(record(i));
+        return out;
+    }
+
+    // Builds a resolver on every call. Resolution is a per-schema-pair cost, so
+    // use resolvers() when looping over a large file.
+    Resolver resolver_for(size_t i, const Schema& reader) const {
+        return Resolver(schema_of(i), reader);
+    }
+
+    // Resolve every schema this file's records use into `reader`, once each.
+    // Schemas that do not resolve are simply absent, so a reader can walk a
+    // mixed-schema file and skip what is not for it.
+    std::map<Id, Resolver> resolvers(const Schema& reader) const {
+        std::map<Id, Resolver> out;
+        for (size_t i = 0; i < size(); i++) {
+            Id sid = schema_id_of(i);
+            if (out.find(sid) != out.end()) continue;
+            auto it = schemas.find(sid);
+            if (it == schemas.end()) continue;
+            try {
+                out.emplace(sid, Resolver(it->second, reader));
+            } catch (const Error&) { /* not for this reader */ }
+        }
+        return out;
+    }
+
+    // Render record i as JSON using only this file's bytes.
+    std::string dump_json_at(size_t i) const {
+        const Schema& schema = schema_of(i);
+        Message msg = message_at(i);
+        if (msg.schema_id != schema.id) throw Error("schema id mismatch");
+        Resolver resolver = Resolver::identity(schema);
+        Budget budget(msg.suggested_budget());
+        StructReader root = msg.root_bounded(resolver, &budget);
+        std::string out;
+        dump_struct(out, schema, root, 0);
+        return out;
+    }
+
+private:
+    void check_header() const {
+        if (buf_len < FILE_HEADER_LEN) throw Error("truncated");
+        if (std::memcmp(buf, FILE_MAGIC, 4) != 0) {
+            if (std::memcmp(buf, "VRTC", 4) == 0)
+                throw Error("bad .verit file: this is a deprecated .vertc container");
+            throw Error("bad .verit file: bad magic (not a .verit file)");
+        }
+        if (buf[4] != FILE_VERSION) throw Error("bad .verit file: unsupported .verit file version");
+        if (buf[5] != 0 || get_uint(buf, 6, 2) != 0)
+            throw Error("bad .verit file: nonzero reserved header field");
+        uint32_t required = uint32_t(get_uint(buf, 8, 4));
+        if (required != 0) throw Error("bad .verit file: unsupported required feature bits");
+        // buf[12..16] is optional_features: unknown bits are ignored by design.
+        if (get_uint(buf, 16, 8) != 0 || get_uint(buf, 24, 8) != 0)
+            throw Error("bad .verit file: nonzero reserved header field");
+    }
+
+    // Scan back from the end over 8-aligned offsets for the newest valid
+    // footer. An intact file resolves on the first candidate; one torn
+    // mid-commit transparently opens at the previous generation (spec §7.2).
+    FileFooter find_footer() const {
+        uint64_t pos = (uint64_t(buf_len) - FOOTER_LEN) & ~(FILE_ALIGN - 1);
+        for (;;) {
+            FileFooter f;
+            if (decode_file_footer_at(buf, buf_len, pos, f)) return f;
+            if (pos < FILE_HEADER_LEN + FILE_ALIGN) throw Error("no valid footer in .verit file");
+            pos -= FILE_ALIGN;
+        }
+    }
+};
+
+// The tail of a commit: the schema section and index, then the footer that
+// commits them.
+//
+// Kept in two pieces on purpose. Spec 7.1 requires everything the footer points
+// at to be durable *before* the footer exists, so an on-disk writer must be
+// able to flush between them. Skipping that is the one way this design corrupts
+// a file.
+struct CommitTail {
+    // Schema section, alignment padding, and the index.
+    std::vector<uint8_t> body;
+    // The 64-byte commit point, written only after `body` is durable.
+    std::vector<uint8_t> footer;
+    // Total committed extent this tail produces.
+    uint64_t file_len = 0;
+};
+
+// Serialize the tail for records already placed below `tail_start` (8-aligned).
+// Shared by FileBuilder and the on-disk FileWriter in veritate_file_io.hpp, so
+// the in-memory and incremental writers cannot produce different bytes.
+inline CommitTail commit_tail(const std::vector<FileRecord>& index,
+                              const std::map<Id, Schema>& schemas,
+                              uint64_t tail_start,
+                              uint64_t generation,
+                              uint64_t next_record_id) {
+    std::map<Id, Schema> live;
+    for (const auto& r : index) {
+        auto it = schemas.find(r.schema_id);
+        if (it == schemas.end())
+            throw Error("schema " + id_hex(r.schema_id) + " missing for a record");
+        live.emplace(r.schema_id, it->second);
+    }
+    std::vector<uint8_t> section = to_bundle(live);
+
+    uint64_t schema_offset = tail_start;
+    uint64_t index_offset = file_align_up(schema_offset + section.size());
+    uint64_t file_len =
+        index_offset + uint64_t(index.size()) * INDEX_ENTRY_LEN + FOOTER_LEN;
+
+    CommitTail out;
+    out.file_len = file_len;
+    out.body = section;
+    out.body.resize(size_t(index_offset - schema_offset), 0);  // pad to the index
+    for (const auto& r : index) {
+        push_uint(out.body, r.id, 8);
+        push_uint(out.body, r.offset, 8);
+        push_uint(out.body, r.length, 8);
+        // big-endian id -> little-endian wire
+        for (int k = 15; k >= 0; k--) out.body.push_back(r.schema_id[size_t(k)]);
+    }
+
+    FileFooter f;
+    f.generation = generation;
+    f.index_offset = index_offset;
+    f.schema_offset = schema_offset;
+    f.schema_len = uint32_t(section.size());
+    f.record_count = uint32_t(index.size());
+    f.file_len = file_len;
+    f.next_record_id = next_record_id;
+    out.footer = encode_file_footer(f);
+    return out;
+}
+
+// Build a complete generation-1 .verit file in memory.
+//
+// Deterministic: the same records added in the same order always produce the
+// same bytes, which is what makes it checkable against the golden corpus
+// (spec §11.5).
+class FileBuilder {
+public:
+    FileBuilder() : buf_(file_header_bytes()) {}
+
+    // Encode `value` against `schema` and append it, returning its record id.
+    // Written hash-only — the schema goes to the file's schema section once.
+    uint64_t append(const Schema& schema, const Value& value) {
+        return append_message(schema, encode(schema, value, SchemaMode::HashOnly));
+    }
+
+    uint64_t append_message(const Schema& schema, const std::vector<uint8_t>& data) {
+        return append_message_with_id(schema, data, next_id_);
+    }
+
+    // Append under an explicit id — the compaction path, where ids are
+    // preserved rather than reassigned. Ids must ascend strictly.
+    uint64_t append_message_with_id(const Schema& schema, const std::vector<uint8_t>& data, uint64_t id) {
+        return append_message_with_id(schema, data.data(), data.size(), id);
+    }
+
+    uint64_t append_message_with_id(const Schema& schema, const uint8_t* data, size_t len, uint64_t id) {
+        if (id < next_id_) throw Error("record ids must be strictly ascending");
+        Message msg = Message::parse(data, len);
+        if (msg.schema_id != schema.id) throw Error("schema id mismatch");
+        schemas_.emplace(schema.id, schema);
+        return push(data, len, schema.id, id);
+    }
+
+    // Append an inline-schema message, lifting its schema out of the message.
+    uint64_t append_self_describing(const uint8_t* data, size_t len) {
+        Message msg = Message::parse(data, len);
+        auto schema = msg.writer_schema();
+        if (!schema) throw Error("message carries no inline schema");
+        schemas_.emplace(schema->id, *schema);
+        return push(data, len, schema->id, next_id_);
+    }
+
+    // Ensure the finished file's next_record_id is at least n — how compaction
+    // carries the id counter across a rewrite, so a purged record's id is never
+    // reissued.
+    FileBuilder& reserve_next_record_id(uint64_t n) {
+        if (n > next_id_) next_id_ = n;
+        return *this;
+    }
+
+    size_t size() const { return index_.size(); }
+
+    // Append the schema section, index, and generation-1 footer.
+    std::vector<uint8_t> finish() {
+        uint64_t tail_start = file_align_up(buf_.size());
+        buf_.resize(size_t(tail_start), 0);
+        CommitTail tail = commit_tail(index_, schemas_, tail_start, 1, next_id_);
+        buf_.insert(buf_.end(), tail.body.begin(), tail.body.end());
+        buf_.insert(buf_.end(), tail.footer.begin(), tail.footer.end());
+        if (buf_.size() != tail.file_len) throw Error("internal: file length mismatch");
+        return buf_;
+    }
+
+    // The records placed so far, and the schemas they reference. Exposed so an
+    // on-disk writer can rebuild a file through this same builder.
+    const std::vector<FileRecord>& index() const { return index_; }
+    const std::map<Id, Schema>& schemas() const { return schemas_; }
+    uint64_t next_record_id() const { return next_id_; }
+
+private:
+    uint64_t push(const uint8_t* data, size_t len, const Id& schema_id, uint64_t id) {
+        uint64_t offset = file_align_up(buf_.size());
+        buf_.resize(size_t(offset), 0);
+        buf_.insert(buf_.end(), data, data + len);
+        FileRecord r;
+        r.id = id;
+        r.offset = offset;
+        r.length = len;
+        r.schema_id = schema_id;
+        index_.push_back(r);
+        next_id_ = id + 1;
+        return id;
+    }
+
+    std::vector<uint8_t> buf_;
+    std::vector<FileRecord> index_;
+    std::map<Id, Schema> schemas_;
+    uint64_t next_id_ = FIRST_RECORD_ID;
+};
+
 }  // namespace veritate
+

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  freedesktop shared-mime-info for Exavian Veritate.
+  Install instructions live in this directory's README (an XML comment cannot
+  contain a double hyphen, so the command lines are not repeated here).
+
+  Binary types are matched by BOTH magic and glob. Magic takes priority in the
+  spec, so a .verit file with the wrong extension is still identified correctly,
+  and a mislabelled one is not mistaken for something else. The .vsc schema IDL
+  is plain text with no magic, so it is glob matched only.
+-->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+
+  <!-- The data file: many messages plus the schemas needed to read them. -->
+  <mime-type type="application/vnd.veritate">
+    <comment>Exavian Veritate file</comment>
+    <acronym>VRTF</acronym>
+    <expanded-acronym>Veritate File</expanded-acronym>
+    <glob pattern="*.verit"/>
+    <magic priority="60">
+      <match type="string" value="VRTF" offset="0"/>
+    </magic>
+  </mime-type>
+
+  <!-- A bare message: on a wire, in a buffer, or written out on its own. -->
+  <mime-type type="application/vnd.veritate.message">
+    <comment>Exavian Veritate message</comment>
+    <magic priority="60">
+      <match type="string" value="VRT2" offset="0"/>
+    </magic>
+  </mime-type>
+
+  <!-- A schema distribution bundle, for hash-only transport between services. -->
+  <mime-type type="application/vnd.veritate.schema-bundle">
+    <comment>Exavian Veritate schema bundle</comment>
+    <acronym>VRSB</acronym>
+    <expanded-acronym>Veritate Schema Bundle</expanded-acronym>
+    <glob pattern="*.vrsb"/>
+    <magic priority="60">
+      <match type="string" value="VRSB" offset="0"/>
+    </magic>
+  </mime-type>
+
+  <!-- The text schema IDL that `verit build` compiles. Text, so glob only. -->
+  <mime-type type="text/vnd.veritate.schema">
+    <comment>Exavian Veritate schema IDL</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.vsc"/>
+  </mime-type>
+
+</mime-info>

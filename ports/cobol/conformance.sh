@@ -91,5 +91,78 @@ verify_dir "$ROOT/engine/tests/vectors" "$ROOT/engine/tests/vectors/manifest.tsv
 echo "== COBOL-local regression fixtures =="
 verify_dir "$ROOT/ports/cobol/fixtures" "$ROOT/ports/cobol/fixtures/manifest.tsv"
 
+# --- .verit file conformance (File Format Specification 11) ------------------
+# The same three obligations every port's reader satisfies, against the same
+# committed corpus. Skipped if the corpus has not been generated.
+FILES="$ROOT/engine/tests/files"
+
+verify_files() {
+  local name records generation next_id got want line rid schema dump i errs
+
+  # good/ — open it and match every file-level and per-record fact.
+  while IFS=$'\t' read -r name records generation next_id; do
+    [ -n "$name" ] && [ "${name#\#}" = "$name" ] || continue
+    local f="$FILES/good/$name.verit"
+    local sz; sz=$(stat -c%s "$f")
+    errs=""
+    got="$("$BIN" "$f" "$sz" fileinfo 2>&1)" || errs="fileinfo failed: $got"
+    want="$records $generation $next_id"
+    [ -n "$errs" ] || [ "$got" = "$want" ] || errs="info: got [$got] want [$want]"
+    if [ -z "$errs" ] && [ "$records" -gt 0 ]; then
+      i=0
+      while IFS=$'\t' read -r rid schema dump; do
+        [ -n "$rid" ] && [ "${rid#\#}" = "$rid" ] || continue
+        got="$("$BIN" "$f" "$sz" filerec "$i" 2>&1)" || { errs="record $i failed: $got"; break; }
+        want="$(printf '%s\t%s\t%s' "$rid" "$schema" "$dump")"
+        if [ "$got" != "$want" ]; then
+          errs="record $i: got [$got] want [$want]"; break
+        fi
+        i=$((i+1))
+      done < "$FILES/good/$name.records.tsv"
+    fi
+    if [ -z "$errs" ]; then
+      printf 'cobol verify: %-22s PASS\n' "good/$name"; pass=$((pass+1))
+    else
+      printf 'cobol verify: %-22s FAIL — %s\n' "good/$name" "$errs"; fail=$((fail+1))
+    fi
+  done < "$FILES/good/manifest.tsv"
+
+  # torn/ — a commit truncated mid-write must open at the PREVIOUS generation.
+  while IFS=$'\t' read -r name generation records; do
+    [ -n "$name" ] && [ "${name#\#}" = "$name" ] || continue
+    local f="$FILES/torn/$name.verit"
+    local sz; sz=$(stat -c%s "$f")
+    got="$("$BIN" "$f" "$sz" fileinfo 2>&1)"
+    want="$records $generation $((records + 9))"
+    # next_record_id is not in the torn manifest; compare the first two columns.
+    if [ "${got% *}" = "$records $generation" ]; then
+      printf 'cobol verify: %-22s PASS\n' "torn/$name"; pass=$((pass+1))
+    else
+      printf 'cobol verify: %-22s FAIL — got [%s] want [%s ...]\n' \
+        "torn/$name" "$got" "$records $generation"; fail=$((fail+1))
+    fi
+  done < "$FILES/torn/manifest.tsv"
+
+  # bad/ — every rejection rule refused with a nonzero status, never a crash.
+  while IFS=$'\t' read -r name rule; do
+    [ -n "$name" ] && [ "${name#\#}" = "$name" ] || continue
+    local f="$FILES/bad/$name.verit"
+    local sz; sz=$(stat -c%s "$f")
+    if "$BIN" "$f" "$sz" fileinfo >/dev/null 2>&1; then
+      printf 'cobol verify: %-22s FAIL — accepted, but violates: %s\n' \
+        "bad/$name" "$rule"; fail=$((fail+1))
+    else
+      printf 'cobol verify: %-22s PASS\n' "bad/$name"; pass=$((pass+1))
+    fi
+  done < "$FILES/bad/manifest.tsv"
+}
+
+if [ -d "$FILES/good" ]; then
+  echo "== .verit file corpus (good / torn / bad) =="
+  verify_files
+else
+  echo "== .verit file corpus not generated — skipping =="
+fi
+
 echo "cobol verify: $pass passed, $fail failed"
 [ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]

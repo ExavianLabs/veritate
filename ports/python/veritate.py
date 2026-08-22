@@ -17,6 +17,7 @@ encoder iterates its input), a list is a Python ``list``, an enum is an
 """
 
 import hashlib
+import os
 import struct
 
 # ---------------------------------------------------------------------------
@@ -1678,3 +1679,690 @@ def verit(cls=None, *, mode="sparse"):
     if cls is None:
         return lambda c: _apply_verit(c, mode)
     return _apply_verit(cls, mode)
+
+
+# ---------------------------------------------------------------------------
+# The `.verit` file (VRTF) — see the File Format Specification
+# ---------------------------------------------------------------------------
+
+FILE_MAGIC = b"VRTF"
+FILE_VERSION = 1
+FILE_HEADER_LEN = 32
+FOOTER_LEN = 64
+INDEX_ENTRY_LEN = 40
+FIRST_RECORD_ID = 1
+BUNDLE_MAGIC = b"VRSB"
+BUNDLE_VERSION = 1
+BUNDLE_HEADER_LEN = 12
+_FILE_ALIGN = 8
+
+
+def _crc32(data):
+    """CRC-32 (IEEE, reflected, poly 0xEDB88320) — the footer's commit check.
+
+    ``zlib.crc32`` is the same polynomial and convention as the Rust
+    ``hash::crc32``; verified against the standard check values."""
+    import zlib
+
+    return zlib.crc32(data) & 0xFFFFFFFF
+
+
+def parse_bundle(data):
+    """Decode a ``VRSB`` schema bundle into ``{schema_id: Schema}``.
+
+    Every schema is decoded from its canonical bytes and its id recomputed, so
+    a tampered bundle is rejected rather than trusted."""
+    if len(data) < BUNDLE_HEADER_LEN:
+        raise VeritateError("schema bundle truncated")
+    if data[0:4] != BUNDLE_MAGIC:
+        raise VeritateError("bad schema-bundle magic")
+    if data[4] != BUNDLE_VERSION:
+        raise VeritateError("unsupported schema-bundle version")
+    count = struct.unpack("<I", data[8:12])[0]
+    out = {}
+    pos = BUNDLE_HEADER_LEN
+    for _ in range(count):
+        if pos + 4 > len(data):
+            raise VeritateError("schema bundle truncated")
+        n = struct.unpack("<I", data[pos:pos + 4])[0]
+        pos += 4
+        if pos + n > len(data):
+            raise VeritateError("schema bundle entry out of bounds")
+        schema = Schema.from_canonical(data[pos:pos + n])
+        out[schema.id] = schema
+        pos += n
+    if pos != len(data):
+        raise VeritateError("trailing bytes after schema bundle")
+    return out
+
+
+class Record:
+    """One index entry: a record's identity, extent, and schema."""
+
+    __slots__ = ("id", "offset", "length", "schema_id")
+
+    def __init__(self, id, offset, length, schema_id):
+        self.id = id
+        self.offset = offset
+        self.length = length
+        self.schema_id = schema_id
+
+    def __repr__(self):
+        return "Record(id=%d, offset=%d, length=%d, schema_id=%032x)" % (
+            self.id, self.offset, self.length, self.schema_id)
+
+
+class Footer:
+    """The authoritative statement of a file's committed state (spec 7)."""
+
+    __slots__ = ("generation", "index_offset", "schema_offset", "schema_len",
+                 "record_count", "file_len", "next_record_id")
+
+    def __init__(self, generation, index_offset, schema_offset, schema_len,
+                 record_count, file_len, next_record_id):
+        self.generation = generation
+        self.index_offset = index_offset
+        self.schema_offset = schema_offset
+        self.schema_len = schema_len
+        self.record_count = record_count
+        self.file_len = file_len
+        self.next_record_id = next_record_id
+
+
+def _decode_footer_at(buf, at):
+    """A footer candidate at absolute offset ``at``, or None.
+
+    Accepted only if the trailing magic, the CRC, the zero reserved field, and
+    the self-referential ``file_len == at + FOOTER_LEN`` all agree. That last
+    check pins a footer to its own position, so ``VRTF`` bytes occurring inside
+    record data cannot be mistaken for one (spec 7.2)."""
+    f = buf[at:at + FOOTER_LEN]
+    if len(f) != FOOTER_LEN:
+        return None
+    if f[60:64] != FILE_MAGIC:
+        return None
+    if struct.unpack("<I", f[56:60])[0] != _crc32(f[0:56]):
+        return None
+    if struct.unpack("<Q", f[48:56])[0] != 0:
+        return None
+    file_len = struct.unpack("<Q", f[32:40])[0]
+    if file_len != at + FOOTER_LEN:
+        return None
+    generation, index_offset, schema_offset = struct.unpack("<QQQ", f[0:24])
+    schema_len, record_count = struct.unpack("<II", f[24:32])
+    next_record_id = struct.unpack("<Q", f[40:48])[0]
+    return Footer(generation, index_offset, schema_offset, schema_len,
+                  record_count, file_len, next_record_id)
+
+
+class FileView:
+    """A read-only, zero-copy view over a ``.verit`` file image.
+
+    ``open`` validates the header, footer, schema section, and **every** index
+    entry up front, so each later ``get`` is a bounds-free slice. Records are
+    returned as ``memoryview`` slices of the image — no copy.
+
+    A ``.verit`` file is self-contained: it carries the schemas for its own
+    records, so nothing outside the bytes is needed to read one."""
+
+    def __init__(self, buf):
+        buf = memoryview(buf) if not isinstance(buf, memoryview) else buf
+        self.buf = buf
+        self._check_header()
+        if len(buf) < FILE_HEADER_LEN + FOOTER_LEN:
+            raise VeritateError("truncated")
+
+        self.footer = self._find_footer()
+        f = self.footer
+
+        # --- geometry (spec 6, 7) ---
+        if f.file_len > len(buf):
+            raise VeritateError("bad .verit file: footer claims more bytes than the image has")
+        if f.schema_offset % _FILE_ALIGN or f.index_offset % _FILE_ALIGN:
+            raise VeritateError("bad .verit file: misaligned schema or index offset")
+        if f.schema_offset < FILE_HEADER_LEN:
+            raise VeritateError("bad .verit file: schema section overlaps the header")
+        schema_end = f.schema_offset + f.schema_len
+        if schema_end > f.index_offset:
+            raise VeritateError("bad .verit file: schema section overlaps the index")
+        # `record_count` is attacker-controlled: proven by arithmetic before
+        # anything is allocated or indexed (spec 10).
+        index_end = f.index_offset + f.record_count * INDEX_ENTRY_LEN
+        if index_end != f.file_len - FOOTER_LEN:
+            raise VeritateError("bad .verit file: index does not end at the footer")
+
+        self.schemas = parse_bundle(bytes(buf[f.schema_offset:schema_end]))
+
+        # --- every entry, once (spec 6) ---
+        prev_id = 0
+        for i in range(f.record_count):
+            r = self.record(i)
+            if r.id == 0:
+                raise VeritateError("bad .verit file: record id 0 is reserved")
+            if r.id <= prev_id:
+                raise VeritateError("bad .verit file: record ids are not strictly ascending")
+            prev_id = r.id
+            if r.offset % _FILE_ALIGN:
+                raise VeritateError("bad .verit file: misaligned record")
+            if r.offset < FILE_HEADER_LEN:
+                raise VeritateError("bad .verit file: record overlaps the header")
+            if r.offset + r.length > f.schema_offset:
+                raise VeritateError("bad .verit file: record outside the record region")
+            if r.schema_id not in self.schemas:
+                raise VeritateError(
+                    "bad .verit file: index references schema %032x, which its schema "
+                    "section does not contain" % r.schema_id)
+        if f.next_record_id <= prev_id:
+            raise VeritateError(
+                "bad .verit file: next_record_id does not exceed every record id")
+
+    # -- construction ------------------------------------------------------
+
+    @staticmethod
+    def open(buf):
+        return FileView(buf)
+
+    @staticmethod
+    def open_path(path):
+        with open(path, "rb") as fh:
+            return FileView(fh.read())
+
+    def _check_header(self):
+        buf = self.buf
+        if len(buf) < FILE_HEADER_LEN:
+            raise VeritateError("truncated")
+        if buf[0:4] != FILE_MAGIC:
+            if buf[0:4] == b"VRTC":
+                raise VeritateError(
+                    "bad .verit file: this is a deprecated .vertc container")
+            raise VeritateError("bad .verit file: bad magic (not a .verit file)")
+        if buf[4] != FILE_VERSION:
+            raise VeritateError("bad .verit file: unsupported .verit file version")
+        if buf[5] != 0 or struct.unpack("<H", buf[6:8])[0] != 0:
+            raise VeritateError("bad .verit file: nonzero reserved header field")
+        required = struct.unpack("<I", buf[8:12])[0]
+        if required:
+            raise VeritateError(
+                ".verit file requires feature bits 0x%08x this build does not implement"
+                % required)
+        # buf[12:16] is optional_features: unknown bits are ignored by design.
+        if struct.unpack("<Q", buf[16:24])[0] or struct.unpack("<Q", buf[24:32])[0]:
+            raise VeritateError("bad .verit file: nonzero reserved header field")
+
+    def _find_footer(self):
+        """Scan back from the end over 8-aligned offsets for the newest valid
+        footer. An intact file resolves on the first candidate; one torn
+        mid-commit transparently opens at the previous generation (spec 7.2)."""
+        pos = (len(self.buf) - FOOTER_LEN) & ~(_FILE_ALIGN - 1)
+        while True:
+            f = _decode_footer_at(self.buf, pos)
+            if f is not None:
+                return f
+            if pos < FILE_HEADER_LEN + _FILE_ALIGN:
+                raise VeritateError("no valid footer in .verit file")
+            pos -= _FILE_ALIGN
+
+    # -- file-level facts --------------------------------------------------
+
+    def __len__(self):
+        return self.footer.record_count
+
+    def is_empty(self):
+        return self.footer.record_count == 0
+
+    @property
+    def generation(self):
+        return self.footer.generation
+
+    @property
+    def next_record_id(self):
+        return self.footer.next_record_id
+
+    @property
+    def file_len(self):
+        return self.footer.file_len
+
+    # -- records -----------------------------------------------------------
+
+    def record(self, i):
+        if i < 0 or i >= self.footer.record_count:
+            raise VeritateError("list index out of bounds")
+        base = self.footer.index_offset + i * INDEX_ENTRY_LEN
+        rid, offset, length = struct.unpack("<QQQ", self.buf[base:base + 24])
+        lo, hi = struct.unpack("<QQ", self.buf[base + 24:base + 40])
+        return Record(rid, offset, length, lo | (hi << 64))
+
+    def records(self):
+        return [self.record(i) for i in range(len(self))]
+
+    def get(self, i):
+        """The raw message bytes of record ``i``, borrowing the image."""
+        r = self.record(i)
+        return self.buf[r.offset:r.offset + r.length]
+
+    def schema_id(self, i):
+        """Read from the index — no record bytes are touched, so filtering a
+        large file by type stays in one contiguous region."""
+        return self.record(i).schema_id
+
+    def schema(self, i):
+        return self.schemas[self.schema_id(i)]
+
+    def message(self, i):
+        return Message.parse(bytes(self.get(i)))
+
+    def find_by_id(self, record_id):
+        """The position of the record with this id, or None.
+
+        A binary search: ids ascend with the index (appends are monotonic, and
+        neither removal nor compaction reorders), and ``open`` proved it."""
+        lo, hi = 0, len(self)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            mid_id = self.record(mid).id
+            if mid_id == record_id:
+                return mid
+            if mid_id < record_id:
+                lo = mid + 1
+            else:
+                hi = mid
+        return None
+
+    def get_by_id(self, record_id):
+        i = self.find_by_id(record_id)
+        if i is None:
+            raise VeritateError("list index out of bounds")
+        return self.get(i)
+
+    def records_after(self, record_id):
+        """Every record whose id is greater than ``record_id``, in order — a
+        tailing reader's "everything since my checkpoint". Pass 0 for all."""
+        lo, hi = 0, len(self)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if self.record(mid).id <= record_id:
+                lo = mid + 1
+            else:
+                hi = mid
+        return [self.record(i) for i in range(lo, len(self))]
+
+    # -- reading through a schema -----------------------------------------
+
+    def resolver_for(self, i, reader_schema):
+        """Builds a resolver on every call. Resolution is a per-schema-pair
+        cost, so use ``resolvers()`` when looping over a large file."""
+        writer = self.schema(i)
+        return Resolver(writer, reader_schema)
+
+    def resolvers(self, reader_schema):
+        """Resolve every schema this file's records use into ``reader_schema``,
+        once each: ``{schema_id: Resolver}``.
+
+        Schemas that do not resolve are simply absent, so a reader can walk a
+        mixed-schema file and skip what is not for it."""
+        out = {}
+        for r in self.records():
+            if r.schema_id in out:
+                continue
+            try:
+                out[r.schema_id] = Resolver(self.schemas[r.schema_id], reader_schema)
+            except VeritateError:
+                pass
+        return out
+
+    def dump_json(self, i):
+        """Render record ``i`` as JSON using only this file's bytes."""
+        schema = self.schema(i)
+        msg = self.message(i)
+        if msg.schema_id != schema.id:
+            raise VeritateError("schema id mismatch")
+        resolver = Resolver.identity(schema)
+        root = msg.root_bounded(resolver, Budget(msg.suggested_budget()))
+        out = []
+        _dump_struct(out, schema, root, 0)
+        return "".join(out)
+
+
+def to_bundle(schemas):
+    """Serialize ``{schema_id: Schema}`` (or an iterable of Schema) into a
+    ``VRSB`` bundle. Entries are ordered by id, so the bytes are deterministic
+    and independent of insertion order."""
+    if isinstance(schemas, dict):
+        items = schemas.values()
+    else:
+        items = schemas
+    by_id = {s.id: s for s in items}
+    out = bytearray()
+    out += BUNDLE_MAGIC
+    out.append(BUNDLE_VERSION)
+    out += b"\x00\x00\x00"
+    out += struct.pack("<I", len(by_id))
+    for sid in sorted(by_id):
+        canonical = by_id[sid].canonical
+        out += struct.pack("<I", len(canonical))
+        out += canonical
+    return bytes(out)
+
+
+def _align_up(x):
+    return (x + _FILE_ALIGN - 1) & ~(_FILE_ALIGN - 1)
+
+
+def _encode_footer(generation, index_offset, schema_offset, schema_len,
+                   record_count, file_len, next_record_id):
+    f = bytearray(FOOTER_LEN)
+    struct.pack_into("<QQQ", f, 0, generation, index_offset, schema_offset)
+    struct.pack_into("<II", f, 24, schema_len, record_count)
+    struct.pack_into("<Q", f, 32, file_len)
+    struct.pack_into("<Q", f, 40, next_record_id)
+    # f[48:56] reserved, stays zero.
+    struct.pack_into("<I", f, 56, _crc32(bytes(f[0:56])))
+    f[60:64] = FILE_MAGIC
+    return bytes(f)
+
+
+def _file_header():
+    h = bytearray(FILE_HEADER_LEN)
+    h[0:4] = FILE_MAGIC
+    h[4] = FILE_VERSION
+    return bytes(h)
+
+
+def _commit_tail(index, schemas, tail_start, generation, next_record_id):
+    """Schema section, index, and footer for a set of records already placed
+    below ``tail_start``. Shared by FileBuilder and FileWriter so the in-memory
+    and on-disk writers cannot produce different bytes."""
+    live = {}
+    for r in index:
+        if r.schema_id not in schemas:
+            raise VeritateError("schema %032x missing for record %d" % (r.schema_id, r.id))
+        live[r.schema_id] = schemas[r.schema_id]
+    section = to_bundle(live)
+
+    schema_offset = tail_start
+    index_offset = _align_up(schema_offset + len(section))
+    file_len = index_offset + len(index) * INDEX_ENTRY_LEN + FOOTER_LEN
+
+    tail = bytearray(section)
+    tail += b"\x00" * (index_offset - schema_offset - len(section))
+    for r in index:
+        tail += struct.pack("<QQQ", r.id, r.offset, r.length)
+        tail += struct.pack("<QQ", r.schema_id & 0xFFFFFFFFFFFFFFFF, r.schema_id >> 64)
+    footer = _encode_footer(generation, index_offset, schema_offset, len(section),
+                            len(index), file_len, next_record_id)
+    return bytes(tail), footer, file_len
+
+
+class FileBuilder:
+    """Build a complete generation-1 ``.verit`` file in memory.
+
+    Deterministic: the same records added in the same order always produce the
+    same bytes, which is what makes it the reference writer the golden corpus is
+    checked against (spec 11.5)."""
+
+    def __init__(self):
+        self.buf = bytearray(_file_header())
+        self.index = []
+        self.schemas = {}
+        self.next_id = FIRST_RECORD_ID
+
+    def append(self, schema, value):
+        """Encode ``value`` against ``schema`` and append it, returning its
+        record id. Written hash-only — the schema goes to the file's schema
+        section once, however many records use it."""
+        return self.append_message(schema, encode(schema, value, HASH_ONLY))
+
+    def append_message(self, schema, data):
+        return self.append_message_with_id(schema, data, self.next_id)
+
+    def append_message_with_id(self, schema, data, record_id):
+        """Append under an explicit id — the compaction path, where ids are
+        preserved rather than reassigned. Ids must ascend strictly."""
+        if record_id < self.next_id:
+            raise VeritateError("record ids must be strictly ascending")
+        msg = Message.parse(bytes(data))
+        if msg.schema_id != schema.id:
+            raise VeritateError("schema id mismatch")
+        self.schemas[schema.id] = schema
+        return self._push(data, schema.id, record_id)
+
+    def append_self_describing(self, data):
+        """Append an inline-schema message, lifting its schema out of it."""
+        msg = Message.parse(bytes(data))
+        schema = msg.writer_schema()
+        if schema is None:
+            raise VeritateError("message carries no inline schema")
+        self.schemas[schema.id] = schema
+        return self._push(data, schema.id, self.next_id)
+
+    def _push(self, data, schema_id, record_id):
+        offset = _align_up(len(self.buf))
+        self.buf += b"\x00" * (offset - len(self.buf))
+        self.buf += bytes(data)
+        self.index.append(Record(record_id, offset, len(data), schema_id))
+        self.next_id = record_id + 1
+        return record_id
+
+    def reserve_next_record_id(self, n):
+        """Ensure the finished file's ``next_record_id`` is at least ``n`` —
+        how compaction carries the id counter across a rewrite so a purged
+        record's id is never reissued."""
+        self.next_id = max(self.next_id, n)
+        return self
+
+    def __len__(self):
+        return len(self.index)
+
+    def finish(self):
+        tail_start = _align_up(len(self.buf))
+        self.buf += b"\x00" * (tail_start - len(self.buf))
+        tail, footer, file_len = _commit_tail(
+            self.index, self.schemas, tail_start, 1, self.next_id)
+        self.buf += tail
+        self.buf += footer
+        assert len(self.buf) == file_len
+        return bytes(self.buf)
+
+
+class FileWriter:
+    """A ``.verit`` file on disk, mutated by crash-safe append-only commits.
+
+    ``append`` and the removal methods stage changes; ``commit`` makes them
+    durable and atomic. A crash mid-commit rolls the file back to the previous
+    generation, so a batch of appends and removals is a transaction.
+
+    One writer at a time; concurrent readers need no coordination."""
+
+    def __init__(self, path, generation, committed_len, next_record_id, slots,
+                 staged, schemas):
+        self.path = path
+        self.generation = generation
+        self.committed_len = committed_len
+        self.next_record_id = next_record_id
+        self._slots = slots      # list of [id, offset|None, length|None, schema_id, staged_ix]
+        self._staged = staged
+        self.schemas = schemas
+
+    # -- construction ------------------------------------------------------
+
+    @staticmethod
+    def create(path):
+        with open(path, "wb") as fh:
+            fh.write(_file_header())
+        w = FileWriter(path, 0, FILE_HEADER_LEN, FIRST_RECORD_ID, [], [], {})
+        w.commit()
+        return w
+
+    @staticmethod
+    def open(path):
+        """Open an existing file, recovering the newest valid commit. Any
+        uncommitted tail from a crash is left in place until the next commit
+        truncates it, so opening never destroys evidence."""
+        with open(path, "rb") as fh:
+            image = fh.read()
+        view = FileView.open(image)
+        slots = [[r.id, r.offset, r.length, r.schema_id, None] for r in view.records()]
+        return FileWriter(path, view.generation, view.file_len, view.next_record_id,
+                          slots, [], dict(view.schemas))
+
+    @staticmethod
+    def open_or_create(path):
+        return FileWriter.open(path) if os.path.exists(path) else FileWriter.create(path)
+
+    # -- staging -----------------------------------------------------------
+
+    def append(self, schema, value):
+        """Stage a record, returning the id it was assigned. The id is stable
+        from this moment — it is what a consumer should checkpoint against."""
+        return self.append_message(schema, encode(schema, value, HASH_ONLY))
+
+    def append_message(self, schema, data):
+        msg = Message.parse(bytes(data))
+        if msg.schema_id != schema.id:
+            raise VeritateError("schema id mismatch")
+        self.schemas[schema.id] = schema
+        return self._stage(bytes(data), schema.id)
+
+    def append_self_describing(self, data):
+        msg = Message.parse(bytes(data))
+        schema = msg.writer_schema()
+        if schema is None:
+            raise VeritateError("message carries no inline schema")
+        self.schemas[schema.id] = schema
+        return self._stage(bytes(data), schema.id)
+
+    def _stage(self, data, schema_id):
+        rid = self.next_record_id
+        self.next_record_id += 1
+        self._staged.append(data)
+        self._slots.append([rid, None, None, schema_id, len(self._staged) - 1])
+        return rid
+
+    def remove_id(self, record_id):
+        """Stage the removal of a record by id — the safe removal, since an id
+        does not shift when its neighbours go away.
+
+        Removal UNLINKS; it does not erase. The bytes stay in the file and
+        remain recoverable until ``compact`` rewrites it (spec 8.2)."""
+        for i, s in enumerate(self._slots):
+            if s[0] == record_id:
+                del self._slots[i]
+                return self
+        raise VeritateError("list index out of bounds")
+
+    def remove_ids(self, ids):
+        """Stage removal of every listed id, returning how many were live.
+        Unknown ids are ignored, so this is idempotent."""
+        doomed = set(ids)
+        before = len(self._slots)
+        self._slots = [s for s in self._slots if s[0] not in doomed]
+        return before - len(self._slots)
+
+    def retain(self, keep):
+        """Keep only records for which ``keep(id, schema_id)`` is true."""
+        before = len(self._slots)
+        self._slots = [s for s in self._slots if keep(s[0], s[3])]
+        return before - len(self._slots)
+
+    def purge_ids(self, ids):
+        """Remove every listed id AND erase it — one commit, then one
+        compaction. The call to reach for when the data has to actually go."""
+        removed = self.remove_ids(ids)
+        self.commit()
+        self.compact()
+        return removed
+
+    def __len__(self):
+        return len(self._slots)
+
+    def ids(self):
+        return [s[0] for s in self._slots]
+
+    def pending(self):
+        return len(self._staged)
+
+    # -- committing --------------------------------------------------------
+
+    def commit(self):
+        """Make every staged change durable and atomic (spec 7.1)."""
+        with open(self.path, "r+b") as fh:
+            # 1. Discard any uncommitted tail from an earlier crash.
+            fh.truncate(self.committed_len)
+            fh.seek(self.committed_len)
+
+            # 2. Place staged records, 8-aligned, after the last committed byte.
+            cursor = self.committed_len
+            body = bytearray()
+            index = []
+            for s in self._slots:
+                rid, offset, length, schema_id, staged_ix = s
+                if staged_ix is None:
+                    index.append(Record(rid, offset, length, schema_id))
+                    continue
+                data = self._staged[staged_ix]
+                offset = _align_up(cursor)
+                body += b"\x00" * (offset - self.committed_len - len(body))
+                body += data
+                cursor = offset + len(data)
+                index.append(Record(rid, offset, len(data), schema_id))
+
+            # 3-4. Schema section and index, both rewritten in full.
+            tail_start = _align_up(cursor)
+            body += b"\x00" * (tail_start - self.committed_len - len(body))
+            generation = self.generation + 1
+            tail, footer, file_len = _commit_tail(
+                index, self.schemas, tail_start, generation, self.next_record_id)
+            body += tail
+
+            fh.write(body)
+            # 5. Everything the footer will point at is durable BEFORE the
+            #    footer exists. Skipping this is the one way this design
+            #    corrupts a file.
+            fh.flush()
+            os.fsync(fh.fileno())
+
+            # 6-7. The footer is the commit point.
+            fh.write(footer)
+            fh.flush()
+            os.fsync(fh.fileno())
+
+        self._slots = [[r.id, r.offset, r.length, r.schema_id, None] for r in index]
+        self._staged = []
+        self.generation = generation
+        self.committed_len = file_len
+        return generation
+
+    def compact(self):
+        """Rewrite with only live records, at generation 1 — the only operation
+        that reclaims space, and the only one that ERASES removed records.
+
+        Record ids and the id counter are preserved, so a consumer's checkpoint
+        stays valid; positions are not. Performed out of place, then renamed, so
+        a crash during compaction leaves the original intact."""
+        if self._staged:
+            self.commit()
+        with open(self.path, "rb") as fh:
+            image = fh.read()
+        view = FileView.open(image)
+
+        b = FileBuilder()
+        for i in range(len(view)):
+            r = view.record(i)
+            b.append_message_with_id(view.schemas[r.schema_id], bytes(view.get(i)), r.id)
+        b.reserve_next_record_id(self.next_record_id)
+        out = b.finish()
+
+        tmp = self.path + ".compact"
+        with open(tmp, "wb") as fh:
+            fh.write(out)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, self.path)
+
+        fresh = FileWriter.open(self.path)
+        self.generation = fresh.generation
+        self.committed_len = fresh.committed_len
+        self.next_record_id = fresh.next_record_id
+        self._slots = fresh._slots
+        self._staged = []
+        self.schemas = fresh.schemas

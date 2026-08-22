@@ -1,9 +1,23 @@
        >>SOURCE FORMAT FREE
        IDENTIFICATION DIVISION.
        PROGRAM-ID. VERITDUMP.
-      *> Veritate COBOL port (decode side): read a Veritate message and
-      *> render dump_json, byte-exact with the other five implementations.
-      *> Usage: veritdump <file> <byte-length>
+      *> Veritate COBOL port: read a Veritate message and render dump_json,
+      *> byte-exact with the other five implementations; re-encode it; and read
+      *> a `.verit` FILE (VRTF) — many records plus the schemas to read them.
+      *>
+      *> Usage: veritdump <file> <byte-length> [mode] [arg]
+      *>   (none)              dump_json of a message
+      *>   id | genid          the 128-bit schema id (from the envelope / rebuilt)
+      *>   reencode <out>      rebuild the message byte-for-byte
+      *>   shatest             SHA-256 self-test
+      *>   fileinfo            a .verit file: "<records> <generation> <next_id>"
+      *>   filerec <i>         record i as "<id><TAB><schema-hex><TAB><json>"
+      *>
+      *> The file reader shares this program's schema decoder and dump machinery:
+      *> a record is copied to the front of MSG and its schema — taken from the
+      *> file's own VRSB section rather than from an inline region — is placed
+      *> after it, then ENV-SCHEMA-P is pointed at it. Everything downstream is
+      *> the code the message path already uses.
        DATA DIVISION.
        WORKING-STORAGE SECTION.
        01 WS-FNAME       PIC X(256).
@@ -34,6 +48,18 @@
        01 B6             USAGE BINARY-LONG.
        01 B7             USAGE BINARY-LONG.
        01 I              USAGE BINARY-LONG.
+      *> Bounds guard for every dereference of a wire offset. Wire
+      *> Specification 5 requires a typed error, not a silent read: this buffer
+      *> is far larger than any message, so without the check an out-of-bounds
+      *> offset would quietly read zero-fill and render wrong data instead of
+      *> being refused.
+       01 BND-N          USAGE BINARY-DOUBLE.
+      *> Last valid byte in MSG, inclusive. For a message this is its length.
+      *> The file reader places a record at the front and its schema after it,
+      *> so it narrows this to the record while walking the value arena and
+      *> widens it to the schema while decoding that — an offset forged inside
+      *> a record must not be able to reach into the schema bytes.
+       01 BND-END        USAGE BINARY-DOUBLE.
 
       *> f32/f64 reinterpretation (x86 little-endian == wire order)
        01 FBUF.
@@ -43,6 +69,56 @@
           05 FBYTES4     PIC X(4).
        01 FVAL4 REDEFINES FBUF4 USAGE COMP-1.
        01 DVAL           USAGE COMP-2.
+
+      *> --- .verit file (VRTF) ---
+      *> The file image. Read whole, like a message: this port targets datasets
+      *> a batch job can hold, not multi-gigabyte archives.
+       01 VF             PIC X(200000).
+       01 VF-LEN         USAGE BINARY-DOUBLE.
+       01 VF-REC-IDX     USAGE BINARY-DOUBLE VALUE 0.
+       01 WS-IDX-TXT     PIC X(16).
+       01 VQ             USAGE BINARY-DOUBLE.
+       01 VR-U32         USAGE BINARY-DOUBLE.
+       01 VR-U64         USAGE BINARY-DOUBLE.
+      *> Footer (spec 7). 64 bytes, the last of a commit.
+       01 VFT-GEN        USAGE BINARY-DOUBLE.
+       01 VFT-IDXOFF     USAGE BINARY-DOUBLE.
+       01 VFT-SCHOFF     USAGE BINARY-DOUBLE.
+       01 VFT-SCHLEN     USAGE BINARY-DOUBLE.
+       01 VFT-CNT        USAGE BINARY-DOUBLE.
+       01 VFT-FLEN       USAGE BINARY-DOUBLE.
+       01 VFT-NEXTID     USAGE BINARY-DOUBLE.
+       01 VF-FOOT-P      USAGE BINARY-DOUBLE.
+       01 VF-OK          USAGE BINARY-LONG.
+      *> Schema section: one entry per schema the file carries.
+       01 VS-CT          USAGE BINARY-LONG VALUE 0.
+       01 VS-TAB.
+          05 VS-ENT OCCURS 64 TIMES.
+             10 VS-OFF   USAGE BINARY-DOUBLE.
+             10 VS-LEN   USAGE BINARY-DOUBLE.
+             10 VS-ID    PIC X(16).
+      *> One index entry, read on demand (they are a fixed stride apart, so no
+      *> table is needed and a hostile record_count cannot size an allocation).
+       01 VE-ID          USAGE BINARY-DOUBLE.
+       01 VE-OFF         USAGE BINARY-DOUBLE.
+       01 VE-LEN         USAGE BINARY-DOUBLE.
+       01 VE-SID         PIC X(16).
+       01 VE-PREV-ID     USAGE BINARY-DOUBLE.
+       01 VF-I           USAGE BINARY-DOUBLE.
+       01 VF-J           USAGE BINARY-LONG.
+       01 VF-FOUND       USAGE BINARY-LONG.
+       01 VF-SCHP        USAGE BINARY-DOUBLE.
+      *> CRC-32 (IEEE, reflected poly 0xEDB88320) — the footer's commit check.
+       01 CRC-V          USAGE BINARY-DOUBLE.
+       01 CRC-P          USAGE BINARY-DOUBLE.
+       01 CRC-N          USAGE BINARY-DOUBLE.
+       01 CRC-I          USAGE BINARY-DOUBLE.
+       01 CRC-K          USAGE BINARY-LONG.
+       01 CRC-LOW        USAGE BINARY-DOUBLE.
+       01 VNUM-ED        PIC Z(18)9.
+       01 VOUT-LINE      PIC X(65000).
+       01 VOUT-LEN       USAGE BINARY-DOUBLE.
+       01 VTAB           PIC X VALUE X"09".
 
       *> --- envelope ---
        01 ENV-FLAGS      USAGE BINARY-LONG.
@@ -449,11 +525,21 @@
               PERFORM SHA-SELFTEST
               STOP RUN
            END-IF
+           IF WS-MODE = "fileinfo" OR WS-MODE = "filerec"
+              IF WS-MODE = "filerec"
+                 DISPLAY 4 UPON ARGUMENT-NUMBER
+                 ACCEPT WS-IDX-TXT FROM ARGUMENT-VALUE
+                 MOVE FUNCTION NUMVAL(WS-IDX-TXT) TO VF-REC-IDX
+              END-IF
+              PERFORM VF-MAIN
+              STOP RUN
+           END-IF
            IF WS-MODE = "reencode"
               DISPLAY 4 UPON ARGUMENT-NUMBER
               ACCEPT WS-OUTNAME FROM ARGUMENT-VALUE
            END-IF
            PERFORM READ-FILE
+           MOVE MSG-LEN TO BND-END
            PERFORM PARSE-ENVELOPE
            IF WS-MODE = "id"
               DISPLAY SCHEMA-ID-HEX
@@ -486,15 +572,27 @@
            CALL "CBL_CLOSE_FILE" USING WS-HANDLE.
 
       *> ---- byte readers (P is 1-based cursor into MSG) ----
+      *> Every primitive read passes through CHK-BOUNDS first, so a forged
+      *> offset is refused wherever it is followed.
+       CHK-BOUNDS.
+           IF P < 1 OR P + BND-N - 1 > BND-END
+              DISPLAY "veritdump: offset out of bounds" UPON SYSERR
+              MOVE 3 TO RETURN-CODE
+              STOP RUN
+           END-IF.
+
        RD-U8.
+           MOVE 1 TO BND-N PERFORM CHK-BOUNDS
            COMPUTE R-U8 = FUNCTION ORD(MSG(P:1)) - 1
            ADD 1 TO P.
        RD-U16.
+           MOVE 2 TO BND-N PERFORM CHK-BOUNDS
            COMPUTE B0 = FUNCTION ORD(MSG(P:1)) - 1
            COMPUTE B1 = FUNCTION ORD(MSG(P + 1:1)) - 1
            COMPUTE R-U16 = B0 + B1 * 256
            ADD 2 TO P.
        RD-U32.
+           MOVE 4 TO BND-N PERFORM CHK-BOUNDS
            COMPUTE B0 = FUNCTION ORD(MSG(P:1)) - 1
            COMPUTE B1 = FUNCTION ORD(MSG(P + 1:1)) - 1
            COMPUTE B2 = FUNCTION ORD(MSG(P + 2:1)) - 1
@@ -502,6 +600,7 @@
            COMPUTE R-U32 = B0 + B1 * 256 + B2 * 65536 + B3 * 16777216
            ADD 4 TO P.
        RD-U64-8.
+           MOVE 8 TO BND-N PERFORM CHK-BOUNDS
            COMPUTE B0 = FUNCTION ORD(MSG(P:1)) - 1
            COMPUTE B1 = FUNCTION ORD(MSG(P + 1:1)) - 1
            COMPUTE B2 = FUNCTION ORD(MSG(P + 2:1)) - 1
@@ -517,6 +616,39 @@
 
       *> ---- envelope ----
        PARSE-ENVELOPE.
+      *> Wire Specification 1.1: reject a buffer that is not a Veritate message,
+      *> and reject a version digit this build does not implement — distinctly,
+      *> so a vN message can never be silently misread as vM.
+           IF MSG(1:3) NOT = "VRT"
+              DISPLAY "veritdump: bad magic" UPON SYSERR
+              MOVE 3 TO RETURN-CODE
+              STOP RUN
+           END-IF
+           IF MSG(4:1) NOT = "2"
+              DISPLAY "veritdump: unsupported wire version" UPON SYSERR
+              MOVE 3 TO RETURN-CODE
+              STOP RUN
+           END-IF
+      *> Wire Specification 1.3: an undefined flag bit or a nonzero reserved
+      *> field means the header is not one this version wrote, so it is refused
+      *> rather than interpreted.
+           MOVE 5 TO P
+           PERFORM RD-U16
+           MOVE R-U16 TO ENV-FLAGS
+           IF ENV-FLAGS > 1
+              DISPLAY "veritdump: malformed header: unknown flag bit set"
+                 UPON SYSERR
+              MOVE 3 TO RETURN-CODE
+              STOP RUN
+           END-IF
+           MOVE 7 TO P
+           PERFORM RD-U16
+           IF R-U16 NOT = 0
+              DISPLAY "veritdump: malformed header: reserved field is not zero"
+                 UPON SYSERR
+              MOVE 3 TO RETURN-CODE
+              STOP RUN
+           END-IF
            MOVE 1 TO I
            PERFORM 16 TIMES
               COMPUTE B0 = FUNCTION ORD(MSG(9 + 16 - I:1)) - 1
@@ -1208,6 +1340,11 @@
            COMPUTE P = HEAP-OFF + 1
            PERFORM RD-U32
            MOVE R-U32 TO BLOB-LEN
+      *> The byte loop below reads MSG directly, so the whole extent is proven
+      *> in bounds here rather than per byte.
+           COMPUTE P = HEAP-OFF + 5
+           MOVE BLOB-LEN TO BND-N
+           PERFORM CHK-BOUNDS
            PERFORM OUT-QUOTE
            IF BLOB-LEN > 0
               COMPUTE K = HEAP-OFF + 5
@@ -1220,6 +1357,9 @@
            COMPUTE P = HEAP-OFF + 1
            PERFORM RD-U32
            MOVE R-U32 TO BLOB-LEN
+           COMPUTE P = HEAP-OFF + 5
+           MOVE BLOB-LEN TO BND-N
+           PERFORM CHK-BOUNDS
            PERFORM OUT-QUOTE
            COMPUTE K = HEAP-OFF + 5
            PERFORM VARYING TMP FROM 1 BY 1 UNTIL TMP > BLOB-LEN
@@ -2071,6 +2211,442 @@
                  WHEN OTHER CONTINUE
               END-EVALUATE
            END-PERFORM.
+
+      *> ================= .verit file (VRTF) =================
+      *> A self-contained file: records, the schemas to read them, an index,
+      *> and a footer that commits the lot. See the File Format Specification.
+      *>
+      *> The reader shares this program's schema decoder and dump machinery. A
+      *> record is copied to the front of MSG and its schema — taken from the
+      *> file's own VRSB section rather than from an inline region — is placed
+      *> after it; ENV-SCHEMA-P is then pointed at that schema. Everything
+      *> downstream is the code the message path already uses.
+
+      *> Every structural rejection lands here. A hostile file must be refused
+      *> with a message and a nonzero status, never a partial read and never a
+      *> table overrun (the discipline ADR-0012 forced on this port).
+       VF-BAD.
+           DISPLAY "veritdump: " VOUT-LINE(1:VOUT-LEN) UPON SYSERR
+           MOVE 3 TO RETURN-CODE
+           STOP RUN.
+
+       VF-MAIN.
+           PERFORM VF-READ
+           PERFORM VF-CHECK-HEADER
+           PERFORM VF-FIND-FOOTER
+           PERFORM VF-PARSE-BUNDLE
+           PERFORM VF-VALIDATE-INDEX
+           IF WS-MODE = "fileinfo"
+              PERFORM VF-SHOW-INFO
+           ELSE
+              PERFORM VF-DUMP-RECORD
+           END-IF.
+
+       VF-READ.
+           CALL "CBL_OPEN_FILE" USING WS-FNAME, X"01", X"00", X"00",
+              WS-HANDLE RETURNING WS-RC
+           IF WS-RC NOT = 0
+              MOVE "cannot open file" TO VOUT-LINE
+              MOVE 16 TO VOUT-LEN PERFORM VF-BAD
+           END-IF
+           MOVE MSG-LEN TO VF-LEN
+           MOVE VF-LEN TO WS-COUNT
+           MOVE 0 TO WS-OFFSET
+           CALL "CBL_READ_FILE" USING WS-HANDLE, WS-OFFSET, WS-COUNT,
+              WS-FLAGS, VF RETURNING WS-RC
+           CALL "CBL_CLOSE_FILE" USING WS-HANDLE.
+
+      *> ---- byte readers over VF (VQ is a 1-based cursor) ----
+       VF-RD-U32.
+           COMPUTE B0 = FUNCTION ORD(VF(VQ:1)) - 1
+           COMPUTE B1 = FUNCTION ORD(VF(VQ + 1:1)) - 1
+           COMPUTE B2 = FUNCTION ORD(VF(VQ + 2:1)) - 1
+           COMPUTE B3 = FUNCTION ORD(VF(VQ + 3:1)) - 1
+           COMPUTE VR-U32 = B0 + B1 * 256 + B2 * 65536 + B3 * 16777216.
+
+      *> A u64 read that refuses anything above 2^48. COBOL's widest binary is
+      *> signed 64-bit, so a forged offset near 2^63 would overflow arithmetic
+      *> before any bounds check could catch it. 256 TB is far past what this
+      *> port can hold anyway, so the limit costs nothing and closes the hole.
+       VF-RD-U64.
+           COMPUTE B0 = FUNCTION ORD(VF(VQ:1)) - 1
+           COMPUTE B1 = FUNCTION ORD(VF(VQ + 1:1)) - 1
+           COMPUTE B2 = FUNCTION ORD(VF(VQ + 2:1)) - 1
+           COMPUTE B3 = FUNCTION ORD(VF(VQ + 3:1)) - 1
+           COMPUTE B4 = FUNCTION ORD(VF(VQ + 4:1)) - 1
+           COMPUTE B5 = FUNCTION ORD(VF(VQ + 5:1)) - 1
+           COMPUTE B6 = FUNCTION ORD(VF(VQ + 6:1)) - 1
+           COMPUTE B7 = FUNCTION ORD(VF(VQ + 7:1)) - 1
+           IF B6 NOT = 0 OR B7 NOT = 0
+              MOVE "bad .verit file: value exceeds this port's 2^48 limit"
+                 TO VOUT-LINE
+              MOVE 52 TO VOUT-LEN PERFORM VF-BAD
+           END-IF
+           COMPUTE VR-U64 = B0 + B1 * 256 + B2 * 65536 + B3 * 16777216
+              + B4 * 4294967296 + B5 * 1099511627776.
+
+      *> ---- header (spec 3) ----
+       VF-CHECK-HEADER.
+           IF VF-LEN < 32
+              MOVE "bad .verit file: truncated" TO VOUT-LINE
+              MOVE 26 TO VOUT-LEN PERFORM VF-BAD
+           END-IF
+           IF VF(1:4) = "VRTC"
+              MOVE "bad .verit file: deprecated .vertc container"
+                 TO VOUT-LINE
+              MOVE 44 TO VOUT-LEN PERFORM VF-BAD
+           END-IF
+           IF VF(1:4) NOT = "VRTF"
+              MOVE "bad .verit file: bad magic" TO VOUT-LINE
+              MOVE 26 TO VOUT-LEN PERFORM VF-BAD
+           END-IF
+           COMPUTE B0 = FUNCTION ORD(VF(5:1)) - 1
+           IF B0 NOT = 1
+              MOVE "bad .verit file: unsupported version" TO VOUT-LINE
+              MOVE 36 TO VOUT-LEN PERFORM VF-BAD
+           END-IF
+           COMPUTE B1 = FUNCTION ORD(VF(6:1)) - 1
+           COMPUTE B2 = FUNCTION ORD(VF(7:1)) - 1
+           COMPUTE B3 = FUNCTION ORD(VF(8:1)) - 1
+           IF B1 NOT = 0 OR B2 NOT = 0 OR B3 NOT = 0
+              MOVE "bad .verit file: nonzero reserved header field"
+                 TO VOUT-LINE
+              MOVE 46 TO VOUT-LEN PERFORM VF-BAD
+           END-IF
+      *> required_features: an unknown bit means the file cannot be read
+      *> correctly. optional_features (bytes 12..16) are ignored by design.
+           MOVE 9 TO VQ PERFORM VF-RD-U32
+           IF VR-U32 NOT = 0
+              MOVE "bad .verit file: unsupported required feature bits"
+                 TO VOUT-LINE
+              MOVE 50 TO VOUT-LEN PERFORM VF-BAD
+           END-IF
+           MOVE 17 TO VQ PERFORM VF-RD-U64
+           IF VR-U64 NOT = 0
+              MOVE "bad .verit file: nonzero reserved header field"
+                 TO VOUT-LINE
+              MOVE 46 TO VOUT-LEN PERFORM VF-BAD
+           END-IF
+           MOVE 25 TO VQ PERFORM VF-RD-U64
+           IF VR-U64 NOT = 0
+              MOVE "bad .verit file: nonzero reserved header field"
+                 TO VOUT-LINE
+              MOVE 46 TO VOUT-LEN PERFORM VF-BAD
+           END-IF.
+
+      *> ---- CRC-32 over VF(CRC-P : CRC-N), result in CRC-V ----
+      *> Bitwise, reusing this program's XOR32 helper. It only ever covers the
+      *> 56-byte footer prefix, so a table would cost more than it saves.
+       VF-CRC32.
+           MOVE 4294967295 TO CRC-V
+           MOVE 1 TO CRC-I
+           PERFORM UNTIL CRC-I > CRC-N
+              COMPUTE B0 = FUNCTION ORD(VF(CRC-P + CRC-I - 1:1)) - 1
+              MOVE CRC-V TO XA MOVE B0 TO XB PERFORM XOR32
+              MOVE XR TO CRC-V
+              MOVE 1 TO CRC-K
+              PERFORM 8 TIMES
+                 COMPUTE CRC-LOW = FUNCTION MOD(CRC-V, 2)
+                 COMPUTE CRC-V = FUNCTION INTEGER(CRC-V / 2)
+                 IF CRC-LOW = 1
+                    MOVE CRC-V TO XA MOVE 3988292384 TO XB
+                    PERFORM XOR32
+                    MOVE XR TO CRC-V
+                 END-IF
+              END-PERFORM
+              ADD 1 TO CRC-I
+           END-PERFORM
+           MOVE CRC-V TO XA MOVE 4294967295 TO XB PERFORM XOR32
+           MOVE XR TO CRC-V.
+
+      *> ---- footer scan (spec 7.2) ----
+      *> Scan back from the end over 8-aligned offsets. A candidate is accepted
+      *> only if the trailing magic, the CRC, the zero reserved field, and the
+      *> self-referential file_len == position + 64 all agree — which pins a
+      *> footer to its own position, so VRTF bytes inside record data cannot be
+      *> mistaken for one. The first hit is the newest generation, so an intact
+      *> file resolves immediately and one torn mid-commit transparently opens
+      *> at the previous generation.
+       VF-FIND-FOOTER.
+           IF VF-LEN < 96
+              MOVE "bad .verit file: truncated" TO VOUT-LINE
+              MOVE 26 TO VOUT-LEN PERFORM VF-BAD
+           END-IF
+           COMPUTE VF-FOOT-P = VF-LEN - 64
+           COMPUTE VF-FOOT-P = VF-FOOT-P - FUNCTION MOD(VF-FOOT-P, 8)
+           MOVE 0 TO VF-OK
+           PERFORM UNTIL VF-OK = 1 OR VF-FOOT-P < 32
+              PERFORM VF-TRY-FOOTER
+              IF VF-OK = 0 SUBTRACT 8 FROM VF-FOOT-P END-IF
+           END-PERFORM
+           IF VF-OK = 0
+              MOVE "no valid footer in .verit file" TO VOUT-LINE
+              MOVE 30 TO VOUT-LEN PERFORM VF-BAD
+           END-IF.
+
+      *> Try the candidate at VF-FOOT-P (0-based). Sets VF-OK and the fields.
+       VF-TRY-FOOTER.
+           MOVE 0 TO VF-OK
+           IF VF(VF-FOOT-P + 61:4) NOT = "VRTF" EXIT PARAGRAPH END-IF
+           COMPUTE CRC-P = VF-FOOT-P + 1
+           MOVE 56 TO CRC-N
+           PERFORM VF-CRC32
+           COMPUTE VQ = VF-FOOT-P + 57 PERFORM VF-RD-U32
+           IF VR-U32 NOT = CRC-V EXIT PARAGRAPH END-IF
+           COMPUTE VQ = VF-FOOT-P + 49 PERFORM VF-RD-U64
+           IF VR-U64 NOT = 0 EXIT PARAGRAPH END-IF
+           COMPUTE VQ = VF-FOOT-P + 33 PERFORM VF-RD-U64
+           IF VR-U64 NOT = VF-FOOT-P + 64 EXIT PARAGRAPH END-IF
+           MOVE VR-U64 TO VFT-FLEN
+           COMPUTE VQ = VF-FOOT-P + 1 PERFORM VF-RD-U64
+           MOVE VR-U64 TO VFT-GEN
+           COMPUTE VQ = VF-FOOT-P + 9 PERFORM VF-RD-U64
+           MOVE VR-U64 TO VFT-IDXOFF
+           COMPUTE VQ = VF-FOOT-P + 17 PERFORM VF-RD-U64
+           MOVE VR-U64 TO VFT-SCHOFF
+           COMPUTE VQ = VF-FOOT-P + 25 PERFORM VF-RD-U32
+           MOVE VR-U32 TO VFT-SCHLEN
+           COMPUTE VQ = VF-FOOT-P + 29 PERFORM VF-RD-U32
+           MOVE VR-U32 TO VFT-CNT
+           COMPUTE VQ = VF-FOOT-P + 41 PERFORM VF-RD-U64
+           MOVE VR-U64 TO VFT-NEXTID
+           MOVE 1 TO VF-OK.
+
+      *> ---- schema section (VRSB, spec 5) ----
+      *> Every schema the index references must be here, or the file is not
+      *> self-contained and is refused.
+       VF-PARSE-BUNDLE.
+           IF VFT-SCHOFF < 32 OR VFT-IDXOFF < VFT-SCHOFF
+              MOVE "bad .verit file: schema section overlaps" TO VOUT-LINE
+              MOVE 40 TO VOUT-LEN PERFORM VF-BAD
+           END-IF
+           IF VFT-SCHOFF + VFT-SCHLEN > VFT-IDXOFF
+              MOVE "bad .verit file: schema section overlaps the index"
+                 TO VOUT-LINE
+              MOVE 49 TO VOUT-LEN PERFORM VF-BAD
+           END-IF
+           IF VFT-FLEN > VF-LEN
+              MOVE "bad .verit file: footer claims more bytes than the image"
+                 TO VOUT-LINE
+              MOVE 55 TO VOUT-LEN PERFORM VF-BAD
+           END-IF
+           IF FUNCTION MOD(VFT-SCHOFF, 8) NOT = 0
+              OR FUNCTION MOD(VFT-IDXOFF, 8) NOT = 0
+              MOVE "bad .verit file: misaligned schema or index offset"
+                 TO VOUT-LINE
+              MOVE 50 TO VOUT-LEN PERFORM VF-BAD
+           END-IF
+      *> record_count is attacker-controlled: proven by arithmetic before
+      *> anything is indexed (spec 10).
+           IF VFT-IDXOFF + VFT-CNT * 40 NOT = VFT-FLEN - 64
+              MOVE "bad .verit file: index does not end at the footer"
+                 TO VOUT-LINE
+              MOVE 48 TO VOUT-LEN PERFORM VF-BAD
+           END-IF
+           IF VFT-SCHLEN < 12
+              MOVE "bad .verit file: schema bundle truncated" TO VOUT-LINE
+              MOVE 40 TO VOUT-LEN PERFORM VF-BAD
+           END-IF
+           COMPUTE VQ = VFT-SCHOFF + 1
+           IF VF(VQ:4) NOT = "VRSB"
+              MOVE "bad .verit file: bad schema-bundle magic" TO VOUT-LINE
+              MOVE 40 TO VOUT-LEN PERFORM VF-BAD
+           END-IF
+           COMPUTE B0 = FUNCTION ORD(VF(VQ + 4:1)) - 1
+           IF B0 NOT = 1
+              MOVE "bad .verit file: unsupported schema-bundle version"
+                 TO VOUT-LINE
+              MOVE 49 TO VOUT-LEN PERFORM VF-BAD
+           END-IF
+           COMPUTE VQ = VFT-SCHOFF + 9 PERFORM VF-RD-U32
+           MOVE VR-U32 TO VS-CT
+           IF VS-CT > 64
+              MOVE "bad .verit file: more schemas than this port holds"
+                 TO VOUT-LINE
+              MOVE 49 TO VOUT-LEN PERFORM VF-BAD
+           END-IF
+           COMPUTE VQ = VFT-SCHOFF + 13
+           MOVE 1 TO VF-J
+           PERFORM UNTIL VF-J > VS-CT
+              IF VQ + 3 > VFT-SCHOFF + VFT-SCHLEN
+                 MOVE "bad .verit file: schema bundle truncated"
+                    TO VOUT-LINE
+                 MOVE 40 TO VOUT-LEN PERFORM VF-BAD
+              END-IF
+              PERFORM VF-RD-U32
+              MOVE VR-U32 TO VS-LEN(VF-J)
+              COMPUTE VQ = VQ + 4
+              IF VQ + VS-LEN(VF-J) - 1 > VFT-SCHOFF + VFT-SCHLEN
+                 MOVE "bad .verit file: schema bundle entry out of bounds"
+                    TO VOUT-LINE
+                 MOVE 49 TO VOUT-LEN PERFORM VF-BAD
+              END-IF
+              MOVE VQ TO VS-OFF(VF-J)
+      *> The id is recomputed from the canonical bytes rather than trusted, so
+      *> a tampered bundle is rejected instead of believed.
+              PERFORM VF-SCHEMA-ID-OF
+              COMPUTE VQ = VQ + VS-LEN(VF-J)
+              ADD 1 TO VF-J
+           END-PERFORM
+           IF VQ NOT = VFT-SCHOFF + VFT-SCHLEN + 1
+              MOVE "bad .verit file: trailing bytes after schema bundle"
+                 TO VOUT-LINE
+              MOVE 50 TO VOUT-LEN PERFORM VF-BAD
+           END-IF.
+
+      *> SHA-256 over this bundle entry's canonical bytes; first 16 bytes,
+      *> stored little-endian, are the id as it appears on the wire.
+       VF-SCHEMA-ID-OF.
+           MOVE VF(VS-OFF(VF-J):VS-LEN(VF-J)) TO SHABUF(1:VS-LEN(VF-J))
+           MOVE VS-LEN(VF-J) TO SHA-MSGLEN
+           PERFORM SHA256-BYTES
+      *> The id is the first 128 bits read big-endian, and the wire stores it
+      *> little-endian — so the stored form is the digest reversed. VS-ID holds
+      *> the wire form, ready to compare with an index entry byte for byte.
+           MOVE 1 TO VF-I
+           PERFORM 16 TIMES
+              MOVE SHA-DIGEST(17 - VF-I:1) TO VS-ID(VF-J)(VF-I:1)
+              ADD 1 TO VF-I
+           END-PERFORM.
+
+
+      *> ---- index (spec 6) ----
+      *> Validate every entry once, so a later access cannot go out of bounds
+      *> and the strictly-ascending id rule a binary search rests on is
+      *> established rather than assumed.
+       VF-VALIDATE-INDEX.
+           MOVE 0 TO VE-PREV-ID
+           MOVE 0 TO VF-I
+           PERFORM UNTIL VF-I >= VFT-CNT
+              PERFORM VF-READ-ENTRY
+              IF VE-ID = 0
+                 MOVE "bad .verit file: record id 0 is reserved"
+                    TO VOUT-LINE
+                 MOVE 40 TO VOUT-LEN PERFORM VF-BAD
+              END-IF
+              IF VE-ID NOT > VE-PREV-ID
+                 MOVE "bad .verit file: record ids are not ascending"
+                    TO VOUT-LINE
+                 MOVE 46 TO VOUT-LEN PERFORM VF-BAD
+              END-IF
+              MOVE VE-ID TO VE-PREV-ID
+              IF FUNCTION MOD(VE-OFF, 8) NOT = 0
+                 MOVE "bad .verit file: misaligned record" TO VOUT-LINE
+                 MOVE 34 TO VOUT-LEN PERFORM VF-BAD
+              END-IF
+              IF VE-OFF < 32
+                 MOVE "bad .verit file: record overlaps the header"
+                    TO VOUT-LINE
+                 MOVE 43 TO VOUT-LEN PERFORM VF-BAD
+              END-IF
+              IF VE-OFF + VE-LEN > VFT-SCHOFF
+                 MOVE "bad .verit file: record outside the record region"
+                    TO VOUT-LINE
+                 MOVE 48 TO VOUT-LEN PERFORM VF-BAD
+              END-IF
+              PERFORM VF-FIND-SCHEMA
+              IF VF-FOUND = 0
+                 MOVE "bad .verit file: index references a schema the section "
+                    & "does not contain" TO VOUT-LINE
+                 MOVE 71 TO VOUT-LEN PERFORM VF-BAD
+              END-IF
+              ADD 1 TO VF-I
+           END-PERFORM
+           IF VFT-NEXTID NOT > VE-PREV-ID
+              MOVE "bad .verit file: next_record_id does not exceed every id"
+                 TO VOUT-LINE
+              MOVE 55 TO VOUT-LEN PERFORM VF-BAD
+           END-IF.
+
+      *> Read index entry VF-I (0-based) into VE-*.
+       VF-READ-ENTRY.
+           COMPUTE VQ = VFT-IDXOFF + VF-I * 40 + 1
+           PERFORM VF-RD-U64
+           MOVE VR-U64 TO VE-ID
+           COMPUTE VQ = VQ + 8 PERFORM VF-RD-U64
+           MOVE VR-U64 TO VE-OFF
+           COMPUTE VQ = VQ + 8 PERFORM VF-RD-U64
+           MOVE VR-U64 TO VE-LEN
+           COMPUTE VQ = VQ + 8
+           MOVE VF(VQ:16) TO VE-SID.
+
+      *> Locate VE-SID in the schema section. Sets VF-FOUND / VF-J.
+       VF-FIND-SCHEMA.
+           MOVE 0 TO VF-FOUND
+           MOVE 1 TO VF-J
+           PERFORM UNTIL VF-J > VS-CT OR VF-FOUND = 1
+              IF VS-ID(VF-J) = VE-SID
+                 MOVE 1 TO VF-FOUND
+              ELSE
+                 ADD 1 TO VF-J
+              END-IF
+           END-PERFORM.
+
+      *> ---- output ----
+       VF-SHOW-INFO.
+           MOVE SPACES TO VOUT-LINE
+           MOVE 0 TO VOUT-LEN
+           MOVE VFT-CNT TO VNUM-ED PERFORM VF-APPEND-NUM
+           MOVE VFT-GEN TO VNUM-ED PERFORM VF-APPEND-NUM
+           MOVE VFT-NEXTID TO VNUM-ED PERFORM VF-APPEND-NUM
+           DISPLAY VOUT-LINE(1:VOUT-LEN - 1).
+
+       VF-APPEND-NUM.
+           MOVE FUNCTION TRIM(VNUM-ED) TO VOUT-LINE(VOUT-LEN + 1:)
+           COMPUTE VOUT-LEN = VOUT-LEN
+              + FUNCTION LENGTH(FUNCTION TRIM(VNUM-ED)) + 1
+           MOVE " " TO VOUT-LINE(VOUT-LEN:1).
+
+      *> Record VF-REC-IDX as "<id><TAB><schema-hex><TAB><json>" — the same
+      *> three columns the corpus manifests carry, so the harness can compare
+      *> them directly.
+       VF-DUMP-RECORD.
+           IF VF-REC-IDX < 0 OR VF-REC-IDX >= VFT-CNT
+              MOVE "record index out of range" TO VOUT-LINE
+              MOVE 24 TO VOUT-LEN PERFORM VF-BAD
+           END-IF
+           MOVE VF-REC-IDX TO VF-I
+           PERFORM VF-READ-ENTRY
+           PERFORM VF-FIND-SCHEMA
+      *> Copy the record to the front of MSG, then its schema after it, and
+      *> point ENV-SCHEMA-P at that. From here the message path runs unchanged.
+           MOVE LOW-VALUES TO MSG
+           MOVE VF(VE-OFF + 1:VE-LEN) TO MSG(1:VE-LEN)
+           MOVE VE-LEN TO MSG-LEN
+           COMPUTE VF-SCHP = VE-LEN + 8 - FUNCTION MOD(VE-LEN, 8) + 1
+           MOVE VF(VS-OFF(VF-J):VS-LEN(VF-J))
+              TO MSG(VF-SCHP:VS-LEN(VF-J))
+           MOVE VE-LEN TO BND-END
+           PERFORM PARSE-ENVELOPE
+      *> PARSE-ENVELOPE took the schema length from the RECORD's envelope,
+      *> which is 0 for a hash-only record. DECODE-DEFAULTS bounds itself with
+      *> it, so leaving it would silently skip every schema's defaults section
+      *> — and then CHECK-SCHEMA-ID would fail, because the id is recomputed
+      *> from a schema missing its defaults. Take both from the section entry.
+           MOVE VF-SCHP TO ENV-SCHEMA-P
+           MOVE VS-LEN(VF-J) TO ENV-SCHEMA-LEN
+      *> Widen to cover the schema while it is decoded, then narrow back to the
+      *> record so a forged offset in the value arena cannot reach the schema.
+           COMPUTE BND-END = VF-SCHP + VS-LEN(VF-J) - 1
+           PERFORM DECODE-SCHEMA
+           MOVE VE-LEN TO BND-END
+           PERFORM COMPUTE-LAYOUTS
+           PERFORM CHECK-SCHEMA-ID
+           PERFORM DUMP-ROOT
+           MOVE SPACES TO VOUT-LINE
+           MOVE 0 TO VOUT-LEN
+           MOVE VE-ID TO VNUM-ED
+           MOVE FUNCTION TRIM(VNUM-ED) TO VOUT-LINE(1:)
+           COMPUTE VOUT-LEN = FUNCTION LENGTH(FUNCTION TRIM(VNUM-ED))
+           MOVE VTAB TO VOUT-LINE(VOUT-LEN + 1:1)
+           ADD 1 TO VOUT-LEN
+           MOVE SCHEMA-ID-HEX TO VOUT-LINE(VOUT-LEN + 1:32)
+           ADD 32 TO VOUT-LEN
+           MOVE VTAB TO VOUT-LINE(VOUT-LEN + 1:1)
+           ADD 1 TO VOUT-LEN
+           MOVE OUT(1:OUT-LEN) TO VOUT-LINE(VOUT-LEN + 1:OUT-LEN)
+           ADD OUT-LEN TO VOUT-LEN
+           DISPLAY VOUT-LINE(1:VOUT-LEN).
 
       *> ================= SHA-256 =================
        SHA-INIT.

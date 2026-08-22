@@ -1,0 +1,29 @@
+# file(1) magic for Exavian Veritate — content-based identification of the three
+# artifacts the format defines. Install with:
+#
+#   cat deploy/mime/veritate.magic >> ~/.magic && file -C -m ~/.magic
+#   file <path>            # uses ~/.magic automatically
+#   file -m deploy/mime/veritate.magic <path>    # without installing
+#
+# Identification is by magic, not by filename, so these are unambiguous even
+# where extensions are not. The `.vsc` schema IDL is plain text and has no
+# magic, so `file` reports it as text — that is correct and expected.
+
+# A .verit file: header magic, then a version byte. Record count and generation
+# live in the footer at EOF, which file(1) cannot reach, so they are not shown.
+0	string	VRTF		Exavian Veritate file
+>4	byte	x		\b, version %d
+
+# A bare Veritate message. The version is the 4th magic byte, and bit 0 of the
+# u16 flags at offset 4 says whether it carries its schema inline.
+0	string	VRT2		Exavian Veritate message, wire v2
+>4	leshort	&0x0001		\b, self-describing (inline schema)
+>4	leshort	^0x0001		\b, hash-only
+
+# A VRSB schema distribution bundle.
+0	string	VRSB		Exavian Veritate schema bundle
+>4	byte	x		\b, version %d
+
+# The superseded .vertc container (deprecated 0.2.0, removed 0.3.0).
+0	string	VRTC		Exavian Veritate container (deprecated .vertc)
+>4	byte	x		\b, version %d

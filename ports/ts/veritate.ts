@@ -1295,3 +1295,526 @@ function dumpValue(out: string[], schema: Schema, ty: Type, v: RefValue, depth: 
   if (ty.k === "scalar" && (ty.s === "f32" || ty.s === "f64")) { out.push(fmtNum(v as number)); return; }
   out.push(String(v));
 }
+
+// ---------------------------------------------------------------------------
+// The `.verit` file (VRTF) — see the File Format Specification
+// ---------------------------------------------------------------------------
+//
+// One self-contained, appendable file holding many messages plus the schemas to
+// read them. FileView and FileBuilder are pure Uint8Array — no I/O, so they run
+// in the browser too. On-disk mutation (append/commit/compact with fsync) is
+// Node-only and lives in veritfile_node.ts.
+
+export const FILE_MAGIC = "VRTF";
+export const FILE_VERSION = 1;
+export const FILE_HEADER_LEN = 32;
+/** One cache line, with eight reserved bytes so the next footer field does not
+ * require a version bump. */
+export const FOOTER_LEN = 64;
+/** id(8) + offset(8) + length(8) + schemaId(16). */
+export const INDEX_ENTRY_LEN = 40;
+/** Record ids start at 1, so 0 is available as "no record". */
+export const FIRST_RECORD_ID = 1n;
+export const BUNDLE_MAGIC = "VRSB";
+export const BUNDLE_VERSION = 1;
+const BUNDLE_HEADER_LEN = 12;
+const FILE_ALIGN = 8n;
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+/** CRC-32 (IEEE, reflected, poly 0xEDB88320) — the footer's commit check. */
+export function crc32(data: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < data.length; i++) c = CRC_TABLE[(c ^ data[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function rdU64(b: Uint8Array, off: number): bigint {
+  reqBounds(b.length, off, 8);
+  let v = 0n;
+  for (let i = 7; i >= 0; i--) v = (v << 8n) | BigInt(b[off + i]);
+  return v;
+}
+function wrU64(b: Uint8Array, off: number, v: bigint) {
+  for (let i = 0; i < 8; i++) b[off + i] = Number((v >> BigInt(8 * i)) & 0xffn);
+}
+function wrU32(b: Uint8Array, off: number, v: number) {
+  b[off] = v & 0xff; b[off + 1] = (v >>> 8) & 0xff;
+  b[off + 2] = (v >>> 16) & 0xff; b[off + 3] = (v >>> 24) & 0xff;
+}
+const fileAlignUp = (x: bigint): bigint => (x + FILE_ALIGN - 1n) & ~(FILE_ALIGN - 1n);
+
+/** One index entry: a record's identity, extent, and schema. */
+export interface Record {
+  /** Monotonic, never reused, preserved across removal and compaction — unlike
+   * its position. */
+  id: bigint;
+  offset: bigint;
+  length: bigint;
+  schemaId: Uint8Array;
+}
+
+/** The authoritative statement of a file's committed state (spec §7). */
+export interface Footer {
+  generation: bigint;
+  indexOffset: bigint;
+  schemaOffset: bigint;
+  schemaLen: number;
+  recordCount: number;
+  fileLen: bigint;
+  /** Persisted rather than derived: deriving it as max+1 would reissue an id
+   * after the highest-id record is removed. */
+  nextRecordId: bigint;
+}
+
+function encodeFooter(f: Footer): Uint8Array {
+  const b = new Uint8Array(FOOTER_LEN);
+  wrU64(b, 0, f.generation);
+  wrU64(b, 8, f.indexOffset);
+  wrU64(b, 16, f.schemaOffset);
+  wrU32(b, 24, f.schemaLen);
+  wrU32(b, 28, f.recordCount);
+  wrU64(b, 32, f.fileLen);
+  wrU64(b, 40, f.nextRecordId);
+  // b[48..56] reserved, stays zero.
+  wrU32(b, 56, crc32(b.subarray(0, 56)));
+  for (let i = 0; i < 4; i++) b[60 + i] = FILE_MAGIC.charCodeAt(i);
+  return b;
+}
+
+/** A footer candidate at absolute offset `at`, or null.
+ *
+ * Accepted only if the trailing magic, the CRC, the zero reserved field, and
+ * the self-referential fileLen === at + FOOTER_LEN all agree. That last check
+ * pins a footer to its own position, so VRTF bytes inside record data cannot be
+ * mistaken for one (spec §7.2). */
+function decodeFooterAt(buf: Uint8Array, at: number): Footer | null {
+  if (at + FOOTER_LEN > buf.length) return null;
+  const f = buf.subarray(at, at + FOOTER_LEN);
+  for (let i = 0; i < 4; i++) if (f[60 + i] !== FILE_MAGIC.charCodeAt(i)) return null;
+  if (rdU32(f, 56) !== crc32(f.subarray(0, 56))) return null;
+  if (rdU64(f, 48) !== 0n) return null;
+  const fileLen = rdU64(f, 32);
+  if (fileLen !== BigInt(at) + BigInt(FOOTER_LEN)) return null;
+  return {
+    generation: rdU64(f, 0),
+    indexOffset: rdU64(f, 8),
+    schemaOffset: rdU64(f, 16),
+    schemaLen: rdU32(f, 24),
+    recordCount: rdU32(f, 28),
+    fileLen,
+    nextRecordId: rdU64(f, 40),
+  };
+}
+
+function fileHeaderBytes(): Uint8Array {
+  const h = new Uint8Array(FILE_HEADER_LEN);
+  for (let i = 0; i < 4; i++) h[i] = FILE_MAGIC.charCodeAt(i);
+  h[4] = FILE_VERSION;
+  return h;
+}
+
+/** Decode a VRSB schema bundle into a map keyed by lowercase hex id. Every
+ * schema is decoded from its canonical bytes and its id recomputed, so a
+ * tampered bundle is rejected rather than trusted. */
+export { fileHeaderBytes, fileAlignUp };
+
+export function parseBundle(data: Uint8Array): Map<string, Schema> {
+  if (data.length < BUNDLE_HEADER_LEN) throw new VeritateError("schema bundle truncated");
+  for (let i = 0; i < 4; i++) {
+    if (data[i] !== BUNDLE_MAGIC.charCodeAt(i)) throw new VeritateError("bad schema-bundle magic");
+  }
+  if (data[4] !== BUNDLE_VERSION) throw new VeritateError("unsupported schema-bundle version");
+  const count = rdU32(data, 8);
+  const out = new Map<string, Schema>();
+  let pos = BUNDLE_HEADER_LEN;
+  for (let i = 0; i < count; i++) {
+    if (pos + 4 > data.length) throw new VeritateError("schema bundle truncated");
+    const n = rdU32(data, pos);
+    pos += 4;
+    if (pos + n > data.length) throw new VeritateError("schema bundle entry out of bounds");
+    const s = Schema.fromCanonical(data.subarray(pos, pos + n));
+    out.set(idHex(s.id), s);
+    pos += n;
+  }
+  if (pos !== data.length) throw new VeritateError("trailing bytes after schema bundle");
+  return out;
+}
+
+/** Serialize schemas into a VRSB bundle, ordered by id so the bytes are
+ * deterministic and independent of insertion order. */
+export function toBundle(schemas: Map<string, Schema>): Uint8Array {
+  // Ids are stored big-endian, so ordering by u128 value is lexicographic on
+  // the hex string.
+  const keys = Array.from(schemas.keys()).sort();
+  const parts: Uint8Array[] = [];
+  const head = new Uint8Array(BUNDLE_HEADER_LEN);
+  for (let i = 0; i < 4; i++) head[i] = BUNDLE_MAGIC.charCodeAt(i);
+  head[4] = BUNDLE_VERSION;
+  wrU32(head, 8, keys.length);
+  parts.push(head);
+  for (const k of keys) {
+    const c = schemas.get(k)!.canonical;
+    const len = new Uint8Array(4);
+    wrU32(len, 0, c.length);
+    parts.push(len, c);
+  }
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  return out;
+}
+
+/** A read-only, zero-copy view over a `.verit` file image.
+ *
+ * `open` validates the header, footer, schema section, and every index entry up
+ * front, so each later `get` is a bounds-free subarray. */
+export class FileView {
+  buf: Uint8Array;
+  footer: Footer;
+  schemas: Map<string, Schema>;
+
+  private constructor(buf: Uint8Array) {
+    this.buf = buf;
+    checkFileHeader(buf);
+    if (buf.length < FILE_HEADER_LEN + FOOTER_LEN) throw new VeritateError("truncated");
+    this.footer = findFooter(buf);
+    const f = this.footer;
+
+    // Geometry (spec §6, §7).
+    if (f.fileLen > BigInt(buf.length)) {
+      throw new VeritateError("bad .verit file: footer claims more bytes than the image has");
+    }
+    if (f.schemaOffset % FILE_ALIGN !== 0n || f.indexOffset % FILE_ALIGN !== 0n) {
+      throw new VeritateError("bad .verit file: misaligned schema or index offset");
+    }
+    if (f.schemaOffset < BigInt(FILE_HEADER_LEN)) {
+      throw new VeritateError("bad .verit file: schema section overlaps the header");
+    }
+    const schemaEnd = f.schemaOffset + BigInt(f.schemaLen);
+    if (schemaEnd > f.indexOffset) {
+      throw new VeritateError("bad .verit file: schema section overlaps the index");
+    }
+    // recordCount is attacker-controlled: proven by arithmetic before anything
+    // is allocated or indexed (spec §10).
+    const indexEnd = f.indexOffset + BigInt(f.recordCount) * BigInt(INDEX_ENTRY_LEN);
+    if (indexEnd !== f.fileLen - BigInt(FOOTER_LEN)) {
+      throw new VeritateError("bad .verit file: index does not end at the footer");
+    }
+
+    this.schemas = parseBundle(buf.subarray(Number(f.schemaOffset), Number(schemaEnd)));
+
+    // Every entry, once (spec §6).
+    let prevId = 0n;
+    for (let i = 0; i < this.length; i++) {
+      const r = this.record(i);
+      if (r.id === 0n) throw new VeritateError("bad .verit file: record id 0 is reserved");
+      if (r.id <= prevId) {
+        throw new VeritateError("bad .verit file: record ids are not strictly ascending");
+      }
+      prevId = r.id;
+      if (r.offset % FILE_ALIGN !== 0n) throw new VeritateError("bad .verit file: misaligned record");
+      if (r.offset < BigInt(FILE_HEADER_LEN)) {
+        throw new VeritateError("bad .verit file: record overlaps the header");
+      }
+      if (r.offset + r.length > f.schemaOffset) {
+        throw new VeritateError("bad .verit file: record outside the record region");
+      }
+      if (!this.schemas.has(idHex(r.schemaId))) {
+        throw new VeritateError(
+          `bad .verit file: index references schema ${idHex(r.schemaId)}, which its schema section does not contain`);
+      }
+    }
+    if (f.nextRecordId <= prevId) {
+      throw new VeritateError("bad .verit file: next_record_id does not exceed every record id");
+    }
+  }
+
+  static open(buf: Uint8Array): FileView { return new FileView(buf); }
+
+  get length(): number { return this.footer.recordCount; }
+  get generation(): bigint { return this.footer.generation; }
+  get nextRecordId(): bigint { return this.footer.nextRecordId; }
+  get fileLen(): bigint { return this.footer.fileLen; }
+
+  record(i: number): Record {
+    if (i < 0 || i >= this.length) throw new VeritateError("list index out of bounds");
+    const base = Number(this.footer.indexOffset) + i * INDEX_ENTRY_LEN;
+    // The index stores the schema id little-endian, like every other multi-byte
+    // integer on the wire; Schema.id is big-endian here, exactly as Message
+    // handles the header.
+    const schemaId = new Uint8Array(16);
+    for (let k = 0; k < 16; k++) schemaId[k] = this.buf[base + 24 + 15 - k];
+    return { id: rdU64(this.buf, base), offset: rdU64(this.buf, base + 8), length: rdU64(this.buf, base + 16), schemaId };
+  }
+
+  records(): Record[] {
+    const out: Record[] = [];
+    for (let i = 0; i < this.length; i++) out.push(this.record(i));
+    return out;
+  }
+
+  /** Record i's raw message bytes, borrowing the image. */
+  get(i: number): Uint8Array {
+    const r = this.record(i);
+    return this.buf.subarray(Number(r.offset), Number(r.offset + r.length));
+  }
+
+  /** Read from the index — no record bytes are touched, so filtering a large
+   * file by type stays in one contiguous region. */
+  schemaIdOf(i: number): Uint8Array { return this.record(i).schemaId; }
+
+  schemaOf(i: number): Schema {
+    const s = this.schemas.get(idHex(this.schemaIdOf(i)));
+    if (!s) throw new VeritateError("schema missing from the file's schema section");
+    return s;
+  }
+
+  messageAt(i: number): Message { return Message.parse(this.get(i)); }
+
+  /** The position of the record with this id, or -1.
+   *
+   * A binary search: ids ascend with the index (appends are monotonic and
+   * neither removal nor compaction reorders), and `open` proved it. */
+  findById(id: bigint): number {
+    let lo = 0, hi = this.length;
+    while (lo < hi) {
+      const mid = lo + ((hi - lo) >> 1);
+      const midId = this.record(mid).id;
+      if (midId === id) return mid;
+      if (midId < id) lo = mid + 1; else hi = mid;
+    }
+    return -1;
+  }
+
+  /** Every record whose id exceeds `id`, in order — a tailing reader's
+   * "everything since my checkpoint". Pass 0n for the whole file. */
+  recordsAfter(id: bigint): Record[] {
+    let lo = 0, hi = this.length;
+    while (lo < hi) {
+      const mid = lo + ((hi - lo) >> 1);
+      if (this.record(mid).id <= id) lo = mid + 1; else hi = mid;
+    }
+    const out: Record[] = [];
+    for (let i = lo; i < this.length; i++) out.push(this.record(i));
+    return out;
+  }
+
+  /** Builds a resolver on every call. Resolution is a per-schema-pair cost, so
+   * use `resolvers()` when looping over a large file. */
+  resolverFor(i: number, reader: Schema): Resolver {
+    return new Resolver(this.schemaOf(i), reader);
+  }
+
+  /** Resolve every schema this file's records use into `reader`, once each.
+   * Schemas that do not resolve are simply absent, so a reader can walk a
+   * mixed-schema file and skip what is not for it. */
+  resolvers(reader: Schema): Map<string, Resolver> {
+    const out = new Map<string, Resolver>();
+    for (const r of this.records()) {
+      const key = idHex(r.schemaId);
+      if (out.has(key)) continue;
+      const w = this.schemas.get(key);
+      if (!w) continue;
+      try { out.set(key, new Resolver(w, reader)); } catch { /* not for this reader */ }
+    }
+    return out;
+  }
+
+  /** Render record i as JSON using only this file's bytes. */
+  dumpJson(i: number): string {
+    const schema = this.schemaOf(i);
+    const msg = this.messageAt(i);
+    if (idHex(msg.schemaId) !== idHex(schema.id)) throw new VeritateError("schema id mismatch");
+    const root = msg.rootBounded(Resolver.identity(schema), new Budget(msg.suggestedBudget()));
+    const out: string[] = [];
+    dumpStruct(out, schema, root, 0);
+    return out.join("");
+  }
+}
+
+function checkFileHeader(buf: Uint8Array) {
+  if (buf.length < FILE_HEADER_LEN) throw new VeritateError("truncated");
+  let magicOk = true;
+  for (let i = 0; i < 4; i++) if (buf[i] !== FILE_MAGIC.charCodeAt(i)) magicOk = false;
+  if (!magicOk) {
+    if (buf[0] === 0x56 && buf[1] === 0x52 && buf[2] === 0x54 && buf[3] === 0x43) {
+      throw new VeritateError("bad .verit file: this is a deprecated .vertc container");
+    }
+    throw new VeritateError("bad .verit file: bad magic (not a .verit file)");
+  }
+  if (buf[4] !== FILE_VERSION) throw new VeritateError("bad .verit file: unsupported .verit file version");
+  if (buf[5] !== 0 || (buf[6] | (buf[7] << 8)) !== 0) {
+    throw new VeritateError("bad .verit file: nonzero reserved header field");
+  }
+  const required = rdU32(buf, 8);
+  if (required !== 0) {
+    throw new VeritateError(`.verit file requires feature bits 0x${required.toString(16).padStart(8, "0")} this build does not implement`);
+  }
+  // buf[12..16] is optionalFeatures: unknown bits are ignored by design.
+  if (rdU64(buf, 16) !== 0n || rdU64(buf, 24) !== 0n) {
+    throw new VeritateError("bad .verit file: nonzero reserved header field");
+  }
+}
+
+/** Scan back from the end over 8-aligned offsets for the newest valid footer.
+ * An intact file resolves on the first candidate; one torn mid-commit
+ * transparently opens at the previous generation (spec §7.2). */
+function findFooter(buf: Uint8Array): Footer {
+  let pos = (buf.length - FOOTER_LEN) & ~7;
+  for (;;) {
+    const f = decodeFooterAt(buf, pos);
+    if (f) return f;
+    if (pos < FILE_HEADER_LEN + 8) throw new VeritateError("no valid footer in .verit file");
+    pos -= 8;
+  }
+}
+
+/** The tail of a commit: the schema section and index, then the footer that
+ * commits them.
+ *
+ * Kept in two pieces on purpose. Spec §7.1 requires everything the footer points
+ * at to be durable *before* the footer exists, so an on-disk writer must be able
+ * to flush between them. Skipping that is the one way this design corrupts a
+ * file. */
+export interface CommitTail {
+  /** Schema section, alignment padding, and the index. */
+  body: Uint8Array;
+  /** The 64-byte commit point, written only after `body` is durable. */
+  footer: Uint8Array;
+  /** Total committed extent this tail produces. */
+  fileLen: bigint;
+}
+
+/** Serialize the tail for records already placed below `tailStart` (8-aligned).
+ *
+ * Shared by {@link FileBuilder} and the on-disk writer in `veritfile_node.ts`,
+ * so the in-memory and incremental writers cannot produce different bytes. */
+export function buildCommitTail(
+  index: Record[],
+  schemas: Map<string, Schema>,
+  tailStart: bigint,
+  generation: bigint,
+  nextRecordId: bigint,
+): CommitTail {
+  const live = new Map<string, Schema>();
+  for (const r of index) {
+    const key = idHex(r.schemaId);
+    const s = schemas.get(key);
+    if (!s) throw new VeritateError(`schema ${key} missing for record ${r.id}`);
+    live.set(key, s);
+  }
+  const section = toBundle(live);
+  const schemaOffset = tailStart;
+  const indexOffset = fileAlignUp(schemaOffset + BigInt(section.length));
+  const fileLen = indexOffset + BigInt(index.length * INDEX_ENTRY_LEN) + BigInt(FOOTER_LEN);
+
+  const body = new Uint8Array(Number(fileLen - tailStart - BigInt(FOOTER_LEN)));
+  body.set(section, 0);
+  let at = Number(indexOffset - schemaOffset);
+  for (const r of index) {
+    wrU64(body, at, r.id);
+    wrU64(body, at + 8, r.offset);
+    wrU64(body, at + 16, r.length);
+    for (let k = 0; k < 16; k++) body[at + 24 + k] = r.schemaId[15 - k]; // BE id -> LE wire
+    at += INDEX_ENTRY_LEN;
+  }
+  const footer = encodeFooter({
+    generation, indexOffset, schemaOffset, schemaLen: section.length,
+    recordCount: index.length, fileLen, nextRecordId,
+  });
+  return { body, footer, fileLen };
+}
+
+/** Build a complete generation-1 `.verit` file in memory.
+ *
+ * Deterministic: the same records added in the same order always produce the
+ * same bytes, which is what makes it checkable against the golden corpus
+ * (spec §11.5). */
+export class FileBuilder {
+  private parts: Uint8Array[] = [fileHeaderBytes()];
+  private size = BigInt(FILE_HEADER_LEN);
+  private index: Record[] = [];
+  private schemas = new Map<string, Schema>();
+  private nextId = FIRST_RECORD_ID;
+
+  /** The record ids placed so far, in order. */
+  get recordIds(): bigint[] { return this.index.map((r) => r.id); }
+
+  /** Encode `value` against `schema` and append it, returning its record id.
+   * Written hash-only — the schema goes to the file's schema section once. */
+  append(schema: Schema, value: Value): bigint {
+    return this.appendMessage(schema, encode(schema, value, "hashOnly"));
+  }
+
+  appendMessage(schema: Schema, data: Uint8Array): bigint {
+    return this.appendMessageWithId(schema, data, this.nextId);
+  }
+
+  /** Append under an explicit id — the compaction path, where ids are preserved
+   * rather than reassigned. Ids must ascend strictly. */
+  appendMessageWithId(schema: Schema, data: Uint8Array, id: bigint): bigint {
+    if (id < this.nextId) throw new VeritateError("record ids must be strictly ascending");
+    const msg = Message.parse(data);
+    if (idHex(msg.schemaId) !== idHex(schema.id)) throw new VeritateError("schema id mismatch");
+    this.schemas.set(idHex(schema.id), schema);
+    return this.push(data, schema.id, id);
+  }
+
+  /** Append an inline-schema message, lifting its schema out of the message. */
+  appendSelfDescribing(data: Uint8Array): bigint {
+    const msg = Message.parse(data);
+    const schema = msg.writerSchema();
+    if (!schema) throw new VeritateError("message carries no inline schema");
+    this.schemas.set(idHex(schema.id), schema);
+    return this.push(data, schema.id, this.nextId);
+  }
+
+  private push(data: Uint8Array, schemaId: Uint8Array, id: bigint): bigint {
+    const offset = fileAlignUp(this.size);
+    const pad = Number(offset - this.size);
+    if (pad > 0) { this.parts.push(new Uint8Array(pad)); this.size = offset; }
+    this.parts.push(data);
+    this.size += BigInt(data.length);
+    this.index.push({ id, offset, length: BigInt(data.length), schemaId });
+    this.nextId = id + 1n;
+    return id;
+  }
+
+  /** Ensure the finished file's nextRecordId is at least `n` — how compaction
+   * carries the id counter across a rewrite, so a purged record's id is never
+   * reissued. */
+  reserveNextRecordId(n: bigint): this {
+    if (n > this.nextId) this.nextId = n;
+    return this;
+  }
+
+  get length(): number { return this.index.length; }
+
+  /** Append the schema section, index, and generation-1 footer. */
+  finish(): Uint8Array {
+    const tailStart = fileAlignUp(this.size);
+    const pad = Number(tailStart - this.size);
+    if (pad > 0) { this.parts.push(new Uint8Array(pad)); this.size = tailStart; }
+
+    const { body, footer, fileLen } = buildCommitTail(
+      this.index, this.schemas, tailStart, 1n, this.nextId);
+    const tail = new Uint8Array(body.length + footer.length);
+    tail.set(body, 0);
+    tail.set(footer, body.length);
+    this.parts.push(tail);
+    const out = new Uint8Array(Number(fileLen));
+    let cur = 0;
+    for (const p of this.parts) { out.set(p, cur); cur += p.length; }
+    return out;
+  }
+}

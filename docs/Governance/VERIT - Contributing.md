@@ -141,9 +141,13 @@ benchmark record). The post-Alpha type-system items are string/bytes/composite
 field **defaults** (v1 permits scalar defaults only) and a **columnar layout for
 lists of packed structs**; on the ports, the COBOL implementation reads and
 writes today via transcode but does not yet have a **from-definition emitter**
-(a native schema+value authoring front-end). The schema registry, the `.vertc`
-container, maps, unions, scalar defaults, the bulk list-write encode path, and
-coverage-guided fuzzing are **shipped**, not backlog.
+(a native schema+value authoring front-end). On the `.verit` file, the Rust
+engine is shipped and the **ports currently read nothing** — a reader is
+required of every implementation to be conformant, and is the most useful place
+to contribute today. The schema registry, the `.verit` file format, maps,
+unions, scalar defaults, the bulk list-write encode path, and coverage-guided
+fuzzing are **shipped**, not backlog; the `.vertc` container is deprecated and
+removed in 0.3.0.
 
 ### 3.2 Larger directions
 

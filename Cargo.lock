@@ -190,7 +190,7 @@ checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
 
 [[package]]
 name = "verit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "capnp",
  "flatbuffers",
@@ -203,18 +203,18 @@ dependencies = [
 
 [[package]]
 name = "verit-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "verit",
 ]
 
 [[package]]
 name = "verit-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "verit-derive"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -223,7 +223,7 @@ dependencies = [
 
 [[package]]
 name = "veritate"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "verit",
 ]

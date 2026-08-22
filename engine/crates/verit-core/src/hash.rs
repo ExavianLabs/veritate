@@ -111,9 +111,29 @@ pub fn sha256(input: &[u8]) -> [u8; 32] {
     out
 }
 
+/// CRC-32 (IEEE 802.3): reflected, polynomial `0xEDB8_8320`, init and final
+/// XOR `0xFFFF_FFFF`. Used by the `.verit` file footer to prove a commit was
+/// not torn by a crash (File Format Specification §7).
+///
+/// Bitwise rather than table-driven on purpose: it only ever covers the 40-byte
+/// footer prefix, so a 256-entry table would cost more than it saves, and the
+/// loop is trivially portable — every implementation has to reproduce it.
+pub fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &byte in bytes {
+        crc ^= byte as u32;
+        for _ in 0..8 {
+            // Branchless: mask is all-ones when the low bit is set, else zero.
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
 #[cfg(test)]
 mod tests {
-    use super::sha256;
+    use super::{crc32, sha256};
 
     fn hex(d: &[u8]) -> String {
         d.iter().map(|b| format!("{b:02x}")).collect()
@@ -152,5 +172,30 @@ mod tests {
             hex(&sha256(&million)),
             "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
         );
+    }
+
+    #[test]
+    fn crc32_known_vectors() {
+        // The canonical IEEE CRC-32 check values every implementation agrees on.
+        assert_eq!(crc32(b""), 0x0000_0000);
+        assert_eq!(crc32(b"a"), 0xE8B7_BE43);
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        assert_eq!(
+            crc32(b"The quick brown fox jumps over the lazy dog"),
+            0x414F_A339
+        );
+    }
+
+    #[test]
+    fn crc32_detects_single_bit_flips() {
+        let base = [0xA5u8; 40];
+        let good = crc32(&base);
+        for byte in 0..base.len() {
+            for bit in 0..8 {
+                let mut torn = base;
+                torn[byte] ^= 1 << bit;
+                assert_ne!(crc32(&torn), good, "bit {bit} of byte {byte} undetected");
+            }
+        }
     }
 }

@@ -141,6 +141,25 @@ fn walk_ref(v: &Ref, depth: u32, budget: &mut u32) {
     match v {
         Ref::Struct(s) => walk(s, depth + 1, budget),
         Ref::List(l) => {
+            // The bulk scalar readers take a different path from `get` — one
+            // range check for the whole run, and an allocation sized from the
+            // element count in `to_vec_*`. A forged count must fail on
+            // arithmetic there, not on an OOM kill, so every one of them is
+            // exercised on hostile input alongside the per-element path.
+            let _ = l.as_u8_slice();
+            let _ = l.to_vec_u8();
+            let _ = l.to_vec_u16();
+            let _ = l.to_vec_u32();
+            let _ = l.to_vec_u64();
+            let _ = l.to_vec_i8();
+            let _ = l.to_vec_i16();
+            let _ = l.to_vec_i32();
+            let _ = l.to_vec_i64();
+            let _ = l.to_vec_f32();
+            let _ = l.to_vec_f64();
+            let mut scratch = [0f32; 16];
+            let _ = l.copy_f32(&mut scratch);
+
             // Cap element visits: a hostile count must not turn into a huge
             // loop (each get is still bounds-checked, but we bound work too).
             let n = l.len().min(128);
@@ -288,6 +307,7 @@ fn no_panic_on_random_bytes() {
             if b.len() >= 4 && rng.below(2) == 0 {
                 b[0..4].copy_from_slice(b"VRTC");
             }
+            #[allow(deprecated)]
             if let Ok(c) = verit::Container::parse(&b) {
                 for i in 0..c.len() {
                     let _ = c.get(i);

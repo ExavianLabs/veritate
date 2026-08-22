@@ -1,0 +1,21 @@
+# file	rule violated
+bad-magic	bytes 0..4 are not VRTF
+bad-version	unsupported file version
+nonzero-reserved-header	reserved header byte is not zero
+unknown-required-feature	required_features bit this build does not implement
+misaligned-index-entry	record offset is not 8-aligned
+entry-overlaps-header	record offset is inside the 32-byte header
+entry-past-records	record extends beyond the record region
+entry-huge-length	record length overflows
+missing-schema	index references a schema the section does not carry
+forged-record-count	record_count does not fit between index and footer
+index-not-at-footer	index does not end exactly at the footer
+zero-record-id	record id 0 is reserved
+descending-record-ids	ids are not strictly ascending
+duplicate-record-id	two records share one id
+stale-next-record-id	next_record_id does not exceed every live id
+bad-footer-crc	footer CRC does not match (a torn commit with no fallback)
+no-valid-footer	trailing magic destroyed and nothing else to fall back to
+vertc-container	a 0.1.0 .vertc container, not a .verit file
+truncated-header	shorter than the 32-byte header
+empty-file	zero bytes

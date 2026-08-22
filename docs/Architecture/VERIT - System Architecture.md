@@ -95,9 +95,10 @@ Pure, portable, `#![forbid(unsafe_code)]`. Modules and their responsibilities:
 | `resolve` | Access plans — evolution resolved once per schema pair (see §III). |
 | `dump` | The self-description proof: bytes → JSON with full field names, budgeted by default. |
 | `codegen` | Emits typed Rust readers/writers with the identity fast path (see §IV), plus the `verit build` emitters for the other languages (Python/TS/Go/C++). |
-| `idl` | Parses the `.verit` schema IDL into a canonical `Schema` (see §V). |
+| `idl` | Parses the `.vsc` schema IDL into a canonical `Schema` (see §V). |
 | `registry` | Content-addressed schema registry + the `VRSB` distribution bundle, for hash-only transport across services (`resolver_for` bridges a peer's hash-only message). |
-| `container` | The `.vertc` at-rest / `mmap` container: many 8-aligned records read zero-copy from one image. |
+| `file` | The `.verit` at-rest / `mmap` file: many 8-aligned records plus their schemas in one self-contained image, crash-safe appends committed by a CRC'd footer, stable record ids. |
+| `container` | **Superseded** by `file` — the `.vertc` container, deprecated in 0.2.0 and removed in 0.3.0. Carries no schema section, so it cannot be read without an out-of-band registry. |
 | `derive` | Runtime support the `#[derive(Verit)]` macro (crate `verit-derive`) expands against. |
 | `wire` | Bounds-checked primitives the generated code composes; includes the budget-charging read helpers and the bulk list-write fast path. |
 | `error` | The single typed `Error`; every failure on untrusted input surfaces here. |
@@ -147,14 +148,14 @@ untrusted input at ~3–10% over the trusted path.
 ---
 ---
 
-## Part V: Authoring schemas — the `.verit` IDL and codegen
+## Part V: Authoring schemas — the `.vsc` IDL and codegen
 
 A schema can be built three ways; all three produce the **same** canonical
 `VSC1` bytes and therefore the same 128-bit id, because the id is computed from
 the schema, not from how it was written. The id is the cross-language contract —
 the front-ends cannot drift from the wire format.
 
-**1. The `.verit` IDL (the shared source of truth).** A small text grammar
+**1. The `.vsc` IDL (the shared source of truth).** A small text grammar
 (`verit-core::idl`) with explicit, never-reused field ids:
 
 ```text
@@ -170,12 +171,12 @@ struct Order {
 root Order
 ```
 
-`verit build order.verit` prints the schema id, root, and type count;
-`verit build order.verit --lang rust|python|ts|go|cpp` emits typed bindings to
+`verit build order.vsc` prints the schema id, root, and type count;
+`verit build order.vsc --lang rust|python|ts|go|cpp` emits typed bindings to
 stdout. The Rust output is the codegen fast path of Part IV; the Python/TS/Go/C++
 outputs are classes/structs with `to_verit`/`from_verit` over each language's
 dynamic runtime. Two services in different languages that compile the *same*
-`.verit` file get byte-identical wire output — verified by the id and by
+`.vsc` file get byte-identical wire output — verified by the id and by
 `deploy/ci/emitter_conformance.sh`.
 
 **2. Annotate your own type (single-language convenience).** When one language

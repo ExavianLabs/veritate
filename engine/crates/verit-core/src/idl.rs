@@ -1,4 +1,4 @@
-//! The `.verit` schema IDL — a small text front-end that compiles to a
+//! The `.vsc` schema IDL — a small text front-end that compiles to a
 //! [`Schema`]. It invents no wire semantics: it drives [`SchemaBuilder`], so
 //! the result is exactly the same canonical `VSC1` bytes (and 128-bit id) any
 //! other definition of the same schema produces. The IDL therefore cannot
@@ -321,7 +321,7 @@ impl<'t> Parser<'t> {
     }
 }
 
-/// Parse `.verit` IDL source into a [`Schema`]. Errors are `BadSchema` with an
+/// Parse `.vsc` IDL source into a [`Schema`]. Errors are `BadSchema` with an
 /// `idl:` prefix and a human-readable message.
 pub fn parse(src: &str) -> Result<Schema> {
     let toks = tokenize(src)?;

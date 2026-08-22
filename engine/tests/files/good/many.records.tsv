@@ -1,0 +1,17 @@
+# record_id	schema_id	dump_json
+1	99eaa82dc908af71a831dcdaeb00d6dd	{"name":"","age":0,"tags":["a"]}
+2	99eaa82dc908af71a831dcdaeb00d6dd	{"name":"x","age":1,"tags":["a"]}
+3	99eaa82dc908af71a831dcdaeb00d6dd	{"name":"xx","age":2,"tags":["a"]}
+4	99eaa82dc908af71a831dcdaeb00d6dd	{"name":"xxx","age":3,"tags":["a"]}
+5	99eaa82dc908af71a831dcdaeb00d6dd	{"name":"xxxx","age":4,"tags":["a"]}
+6	99eaa82dc908af71a831dcdaeb00d6dd	{"name":"xxxxx","age":5,"tags":["a"]}
+7	99eaa82dc908af71a831dcdaeb00d6dd	{"name":"xxxxxx","age":6,"tags":["a"]}
+8	99eaa82dc908af71a831dcdaeb00d6dd	{"name":"xxxxxxx","age":7,"tags":["a"]}
+9	99eaa82dc908af71a831dcdaeb00d6dd	{"name":"xxxxxxxx","age":8,"tags":["a"]}
+10	99eaa82dc908af71a831dcdaeb00d6dd	{"name":"xxxxxxxxx","age":9,"tags":["a"]}
+11	99eaa82dc908af71a831dcdaeb00d6dd	{"name":"xxxxxxxxxx","age":10,"tags":["a"]}
+12	99eaa82dc908af71a831dcdaeb00d6dd	{"name":"xxxxxxxxxxx","age":11,"tags":["a"]}
+13	99eaa82dc908af71a831dcdaeb00d6dd	{"name":"xxxxxxxxxxxx","age":12,"tags":["a"]}
+14	99eaa82dc908af71a831dcdaeb00d6dd	{"name":"xxxxxxxxxxxxx","age":13,"tags":["a"]}
+15	99eaa82dc908af71a831dcdaeb00d6dd	{"name":"xxxxxxxxxxxxxx","age":14,"tags":["a"]}
+16	99eaa82dc908af71a831dcdaeb00d6dd	{"name":"xxxxxxxxxxxxxxx","age":15,"tags":["a"]}

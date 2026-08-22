@@ -1,6 +1,6 @@
 {
   "name": "veritate",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Zero-copy, self-describing, schema-evolvable serialization — TypeScript port.",
   "type": "module",
   "license": "Apache-2.0",

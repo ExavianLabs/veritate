@@ -24,7 +24,7 @@ echo "== building verit CLI =="
 cargo build -q -p verit-cli --manifest-path "$ROOT/Cargo.toml"
 BIN="$ROOT/target/debug/verit"
 
-cat > "$WORK/schema.verit" <<'EOF'
+cat > "$WORK/schema.vsc" <<'EOF'
 enum Level { 0: Debug  1: Info  2: Error }
 dense struct Point { 1: x f64  2: y f64 }
 struct Order {
@@ -47,7 +47,7 @@ ran=()
 if command -v python3 >/dev/null; then
   mkdir -p "$WORK/py"
   cp "$PORTS/python/veritate.py" "$WORK/py/"
-  "$BIN" build "$WORK/schema.verit" --lang python > "$WORK/py/order_gen.py"
+  "$BIN" build "$WORK/schema.vsc" --lang python > "$WORK/py/order_gen.py"
   cat > "$WORK/py/driver.py" <<'EOF'
 import sys, os
 sys.path.insert(0, os.path.dirname(__file__))
@@ -69,7 +69,7 @@ fi
 if command -v node >/dev/null; then
   mkdir -p "$WORK/ts"
   cp "$PORTS/ts/veritate.ts" "$WORK/ts/"
-  "$BIN" build "$WORK/schema.verit" --lang ts > "$WORK/ts/order_gen.ts"
+  "$BIN" build "$WORK/schema.vsc" --lang ts > "$WORK/ts/order_gen.ts"
   cat > "$WORK/ts/driver.ts" <<'EOF'
 import { Order, Point } from "./order_gen.ts";
 import { writeFileSync } from "node:fs";
@@ -94,7 +94,7 @@ fi
 if command -v ${CXX%% *} >/dev/null; then
   mkdir -p "$WORK/cpp"
   cp "$PORTS/cpp/veritate.hpp" "$WORK/cpp/"
-  "$BIN" build "$WORK/schema.verit" --lang cpp > "$WORK/cpp/order_gen.hpp"
+  "$BIN" build "$WORK/schema.vsc" --lang cpp > "$WORK/cpp/order_gen.hpp"
   cat > "$WORK/cpp/driver.cpp" <<'EOF'
 #include "order_gen.hpp"
 #include <fstream>
@@ -125,7 +125,7 @@ if command -v go >/dev/null; then
   cp "$PORTS/go/veritate.go" "$WORK/go/veritateport/veritate.go"
   printf 'module veritate\ngo 1.22\n' > "$WORK/go/veritateport/go.mod"
   printf 'module harness\ngo 1.22\nrequire veritate v0.0.0\nreplace veritate => ./veritateport\n' > "$WORK/go/go.mod"
-  "$BIN" build "$WORK/schema.verit" --lang go > "$WORK/go/veritgen/order_gen.go"
+  "$BIN" build "$WORK/schema.vsc" --lang go > "$WORK/go/veritgen/order_gen.go"
   cat > "$WORK/go/main.go" <<'EOF'
 package main
 import (

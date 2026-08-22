@@ -7,6 +7,7 @@ CI and packaging plumbing for Exavian Veritate.
 | `ci/ci.yml` | GitHub Actions: the Rust quality gate + the five-language byte-identity proof. Copy to `.github/workflows/ci.yml`. |
 | `ci/run_all.ps1` | The cross-language proof, runnable locally: every implementation's unit suite, the full 5×5 interop matrix, and a byte-for-byte diff across all five encoders. |
 | `Dockerfile` | Reproducible build of the `verit` CLI into a minimal runtime image. |
+| `mime/` | `file(1)` magic and freedesktop MIME types, so a `.verit` file is identifiable outside our own tools. See [mime/README.md](mime/README.md). |
 
 ## The proof is the product
 

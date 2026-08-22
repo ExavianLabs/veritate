@@ -45,7 +45,7 @@ veritate/
 ├── engine/       # The umbrella crate `verit` + internal crates: verit-core (engine), verit-cli (the `verit` tool).
 ├── ports/        # The five non-Rust implementations: python, cpp, go, ts, cobol (the byte-identity proof).
 ├── settings/     # .toml knobs (benchmark params, defaults) — change behavior without code.
-├── deploy/       # Dockerfile, CI, and the run_all cross-language proof harness.
+├── deploy/       # Dockerfile, CI, the run_all cross-language proof harness, file(1)/MIME registration.
 ├── fuzz/         # cargo-fuzz targets (standalone workspace).
 ├── Cargo.toml    # Root virtual workspace.
 ├── rust-toolchain.toml
@@ -88,16 +88,27 @@ The `verit` command-line tool (`cargo install verit-cli`, or from this repo
 `cargo install --path engine/crates/verit-cli`):
 
 ```bash
-verit dump   msg.bin    # render a message as JSON, from its bytes alone
+verit ls      events.verit   # generation, records, ids, schemas, live/dead space
+verit dump    events.verit   # JSON Lines — one record per line, pipes into jq
+verit dump    events.verit --id 42     # one record, addressed by its stable id
+verit verify  events.verit   # structural check + decode every record; reports a rolled-back commit
+verit compact events.verit   # reclaim dead space — and ERASE removed records
+verit pack    a.bin b.bin -o out.verit # build a file from self-describing messages
+verit unpack  events.verit -o dir/     # records named by id, plus the schema bundle
+
+verit dump   msg.bin    # a bare message works too — dispatch is on magic, not filename
 verit id     msg.bin    # print the 128-bit schema id
-verit verify msg.bin    # amplification-bounded full walk; ok / the error
 verit gen    msg.bin    # emit a typed Rust reader/writer for the message's schema
-verit build  order.verit               # compile a .verit IDL: print its schema id
-verit build  order.verit --lang ts     # emit typed bindings (rust|python|ts|go|cpp) to stdout
+verit build  order.vsc                 # compile a .vsc schema IDL: print its schema id
+verit build  order.vsc --lang ts       # emit typed bindings (rust|python|ts|go|cpp) to stdout
 ```
 
+`dump`, `id`, and `verify` accept a `.verit` file or a bare message and do the
+right thing for what they were handed — the tool identifies artifacts by their
+magic, the same way the format does.
+
 **A shared schema for a polyglot backend.** Write the contract once as a
-`.verit` file; every language compiles it to the *same* 128-bit id, so their wire
+`.vsc` schema file; every language compiles it to the *same* 128-bit id, so their wire
 bytes are identical by construction:
 
 ```text
@@ -106,7 +117,7 @@ struct Order { 1: id u64  2: item string  3: origin Point }
 root Order
 ```
 
-`verit build order.verit --lang <rust|python|ts|go|cpp>` emits typed bindings for
+`verit build order.vsc --lang <rust|python|ts|go|cpp>` emits typed bindings for
 any of the five languages — the Rust generator produces the codegen fast-path
 reader/writer; the others produce classes/structs with `to_verit`/`from_verit`
 over their dynamic runtime. All five embed the same canonical schema and 128-bit
@@ -123,10 +134,18 @@ reader/writer, whose read + write conformance runs via
 `ports/cobol/conformance.sh`.
 
 **A reference integration.** `cargo run -p verit --features derive --example
-eventstore` runs a small append-only event store that dogfoods the enterprise
-surface end to end — `#[derive(Verit)]` event types, a content-addressed schema
-registry + distribution bundle between "services", a `.vertc` container read
-back zero-copy, and a legacy hash-only event resolved across schema versions.
+eventstore` runs a small append-only event store that dogfoods the whole surface
+end to end — `#[derive(Verit)]` event types written to a **`.verit` file**, a
+consumer opening that file cold (no registry, no schema: the file carries its
+own), a tailing consumer resuming from a stable record id, a legacy event
+resolved across schema versions *at rest*, a simulated crash rolling back to the
+previous generation, and `purge_ids` erasing a record for real.
+
+**One file, any language.** A `.verit` file (magic `VRTF`) holds many messages
+plus the schemas to read them, `mmap`-able and read in place. Appends are
+crash-safe without a journal — a commit is atomic and a torn one rolls back —
+and every record carries a stable id that survives removal and compaction. See
+the [File Format Specification](docs/Architecture/VERIT%20-%20File%20Format%20Specification.md).
 
 ## Benchmarks at a glance
 

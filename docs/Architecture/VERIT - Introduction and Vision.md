@@ -107,8 +107,10 @@ major version, evolution is append-only and the golden vectors are the contract.
 The Alpha delivers the core bet — a format genuinely zero-copy, self-describing,
 and evolvable at once, proven across **six** independent implementations — along
 with the surface built on it: a content-addressed **schema registry** and
-distribution bundle for multi-service deployments, the **`.vertc` mmap
-container** for data at rest, the richer type system (**maps**, **unions**,
+distribution bundle for multi-service deployments, the **`.verit` file** for
+data at rest — one self-contained, `mmap`-able file holding many messages with
+their schemas, crash-safe to append to and stable to reference — the richer
+type system (**maps**, **unions**,
 custom scalar **defaults**), and a bulk list-write encode path. The frontier
 beyond Alpha is deliberately small: string/bytes/composite field defaults; a
 columnar layout for lists of packed structs; and a from-definition COBOL emitter

@@ -10,7 +10,7 @@ members = [
 
 # Shared metadata & lints inherited by every member via `xxx.workspace = true`.
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.85"
 authors = ["Exavian Labs Team"]
@@ -19,9 +19,9 @@ repository = "https://github.com/exavianlabs/veritate"
 
 # Single source of truth for internal crate versions. Bump here, not per-crate.
 [workspace.dependencies]
-verit = { path = "engine", version = "0.1.0" }
-verit-core = { path = "engine/crates/verit-core", version = "0.1.0" }
-verit-derive = { path = "engine/crates/verit-derive", version = "0.1.0" }
+verit = { path = "engine", version = "0.2.0" }
+verit-core = { path = "engine/crates/verit-core", version = "0.2.0" }
+verit-derive = { path = "engine/crates/verit-derive", version = "0.2.0" }
 
 # Release profile: fat LTO + one codegen unit for the tightest reader/writer
 # code. No `panic = "abort"` — the robustness suite uses `catch_unwind` to prove

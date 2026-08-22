@@ -1,0 +1,3 @@
+# record_id	schema_id	dump_json
+1	939aa6ec56c7af7b3ebe01a3fcf4a1bc	{"name":"alpha","retries":3,"ratio":0.75}
+2	939aa6ec56c7af7b3ebe01a3fcf4a1bc	{"name":"beta","retries":9,"ratio":0.75}

@@ -446,3 +446,21 @@ committed bytes on every `cargo test` run — decode → check schema id → che
 JSON dump → re-encode and assert byte-identical — and the five-way interop
 matrix (`deploy/ci/run_all.ps1`) keeps every other implementation honest against the same
 cases.
+
+---
+
+## 8. Messages at rest — the `.verit` file
+
+This document specifies a **message**: the bytes on a wire, in a buffer, or in a
+field. It says nothing about how a collection of messages is stored, indexed, or
+mutated on disk. That is a separate normative artifact:
+
+**[VERIT - File Format Specification.md](VERIT%20-%20File%20Format%20Specification.md)** — the
+`.verit` file (magic `VRTF`): many messages in one self-contained, `mmap`-able,
+appendable file, with its schemas stored once and a CRC'd footer as the commit
+point.
+
+The two version independently. A `.verit` file embeds message bytes verbatim and
+adds no trust: every record is validated by this specification's rules when it is
+decoded. A file-format change does not bump `VRT2`, and a `VRT3` message would be
+storable in a `VRTF` v1 file by a reader that implements both.

@@ -10,7 +10,7 @@
 //! plain Rust and always present — it costs nothing when the macro is unused.
 //!
 //! The wire contract is the schema's 128-bit content id: a Rust `#[derive(Verit)]`
-//! type, a Python `@verit` class, and a hand-written `.verit` IDL that describe
+//! type, a Python `@verit` class, and a hand-written `.vsc` IDL that describe
 //! the same fields all produce the same id, so their bytes interoperate.
 
 use std::collections::BTreeSet;
