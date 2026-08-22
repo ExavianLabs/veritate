@@ -40,3 +40,9 @@ node_modules/
 settings/**/local.toml
 settings/**/*.secret.toml
 .env
+
+# TypeScript port: compiled output and the local build toolchain. The npm
+# tarball ships dist/, but it is generated — `npm run build` recreates it.
+/ports/ts/dist/
+/ports/ts/node_modules/
+/ports/ts/*.tgz

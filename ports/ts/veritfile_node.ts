@@ -20,7 +20,7 @@ import {
 import {
   buildCommitTail, encode, FILE_HEADER_LEN, FileBuilder, FileView,
   FIRST_RECORD_ID, fileAlignUp, fileHeaderBytes, idHex, Message, VeritateError,
-  type Record, type Schema, type Value,
+  type FileRecord, type Schema, type Value,
 } from "./veritate.ts";
 
 /** Where a record's bytes are: committed at a known offset, or staged in memory
@@ -173,7 +173,7 @@ export class FileWriter {
       let cursor = this.committedLen;
       const chunks: Uint8Array[] = [];
       let bodyLen = 0n;
-      const index: Record[] = [];
+      const index: FileRecord[] = [];
       for (const s of this.slots) {
         if (s.staged < 0) {
           index.push({ id: s.id, offset: s.offset, length: s.length, schemaId: s.schemaId });

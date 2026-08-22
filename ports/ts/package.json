@@ -1,8 +1,57 @@
 {
-  "name": "veritate",
+  "name": "@exavianlabs/veritate",
   "version": "0.2.0",
-  "description": "Zero-copy, self-describing, schema-evolvable serialization — TypeScript port.",
+  "description": "Zero-copy, self-describing, schema-evolvable serialization \u2014 and the .verit file format. TypeScript port, no dependencies.",
   "type": "module",
   "license": "Apache-2.0",
-  "private": true
+  "author": "Exavian Labs",
+  "homepage": "https://github.com/ExavianLabs/veritate",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ExavianLabs/veritate.git",
+    "directory": "ports/ts"
+  },
+  "bugs": "https://github.com/ExavianLabs/veritate/issues",
+  "keywords": [
+    "serialization",
+    "zero-copy",
+    "schema",
+    "binary",
+    "file-format",
+    "veritate",
+    "verit",
+    "self-describing",
+    "schema-evolution"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/veritate.d.ts",
+      "default": "./dist/veritate.js"
+    },
+    "./node": {
+      "types": "./dist/veritfile_node.d.ts",
+      "default": "./dist/veritfile_node.js"
+    }
+  },
+  "types": "./dist/veritate.d.ts",
+  "files": [
+    "dist/",
+    "veritate.ts",
+    "veritfile_node.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "sideEffects": false,
+  "main": "./dist/veritate.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepublishOnly": "npm run build"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.0",
+    "@types/node": "^22.0.0"
+  }
 }

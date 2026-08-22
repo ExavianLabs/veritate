@@ -10,7 +10,8 @@
 > One serialization format that is actually all three things at once —
 > **zero-copy**, **self-describing**, and **schema-evolvable** — with no
 > `unsafe`, and one wire spec implemented byte-for-byte across six independent
-> implementations.
+> implementations. And a **file format** that carries its own schema, so the
+> data stays readable when the schema is three jobs ago.
 
 `verit` is a binary serialization format that refuses the usual pick-two
 trilemma. Reads are bounds-checked indexed loads straight out of the buffer
@@ -33,6 +34,66 @@ from scratch (its own from-scratch SHA-256). See
 [VERIT - Introduction and Vision](docs/Architecture/VERIT%20-%20Introduction%20and%20Vision.md).
 
 ---
+
+## The `.verit` file
+
+Most binary data at rest is only readable by whoever still has the schema. That
+is fine until the schema is in another language, another repository, or another
+decade.
+
+A **`.verit` file** holds many records *plus the schemas needed to read them*.
+Hand someone the file and nothing else — no schema, no registry, no sidecar —
+and any of the six implementations reads it:
+
+```bash
+$ verit ls events.verit
+generation: 4
+records:    3
+next id:    4
+size:       832 bytes  (live 240, format 279, dead 313)
+            313 dead bytes (37%) — `verit compact events.verit` reclaims them
+
+schemas:    1
+  d300a15b9acdd3d2cfc3547fbdb3397a  Reading          3 record(s)
+
+  id  bytes  schema                            json
+   2      56  d300a15b…  {"sensor":"sensor-1","celsius":1.25}
+
+$ verit dump events.verit | jq .        # JSON Lines, no schema needed
+```
+
+```rust
+let file = FileReader::open("events.verit")?;
+let view = file.view()?;
+
+// Resume from a checkpoint — a binary search over the index, not a scan.
+for r in view.records_after(last_seen_id) {
+    let i = view.find_by_id(r.id).unwrap();
+    println!("{}", view.dump_json(i)?);
+}
+```
+
+Because evolution is resolved once per (writer, reader) schema pair, a record
+written years ago under an older schema still resolves into today's type — out
+of the same file, with no migration step.
+
+**What it guarantees**
+
+- **Self-contained.** The schema travels with the data, stored once however
+  many records use it.
+- **Crash-safe without a journal.** A commit is atomic; a torn one rolls back
+  to the previous generation. Every writer proves this against its own output
+  by truncating a commit at *every* byte.
+- **Stable record ids** that survive removal and compaction, so a consumer's
+  checkpoint stays valid. A position is not an identity, and the format says so.
+- **Removal unlinks; only compaction erases** — stated normatively, because it
+  matters if you are deleting regulated data.
+- **Safe on untrusted bytes.** A five-way differential audit over 314 mutated
+  files produced zero crashes and full agreement across implementations.
+
+Readers in all six implementations; writers in five. Specification:
+[VERIT - File Format Specification.md](docs/Architecture/VERIT%20-%20File%20Format%20Specification.md).
+Rationale: [ADR-0002](docs/decisions/ADR-0002%20-%20The%20verit%20File%20Format.md).
 
 ## Repository layout
 

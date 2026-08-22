@@ -774,6 +774,11 @@ class Encoder {
       for (let i = 0; i < items.length * 4; i++) this.buf.push(0);
       for (let i = 0; i < items.length; i++) this.patchU32(slotsBase + i * 4, this.writeHeap(items[i], elem));
     } else {
+      // kind 2 is only produced for fixed-size struct elements, so `elem` is a
+      // struct here. Narrow it explicitly rather than asserting: the check is
+      // free, and if the invariant ever breaks this says so instead of reading
+      // a field that does not exist.
+      if (elem.k !== "struct") throw new VeritateError("inline element is not a struct");
       const base = this.buf.length;
       for (let i = 0; i < stride * items.length; i++) this.buf.push(0);
       for (let i = 0; i < items.length; i++) this.fillFixed(base + i * stride, elem.i, items[i] as StructVal);
@@ -1352,8 +1357,13 @@ function wrU32(b: Uint8Array, off: number, v: number) {
 }
 const fileAlignUp = (x: bigint): bigint => (x + FILE_ALIGN - 1n) & ~(FILE_ALIGN - 1n);
 
-/** One index entry: a record's identity, extent, and schema. */
-export interface Record {
+/** One index entry: a record's identity, extent, and schema.
+ *
+ * Named `FileRecord`, not `Record`: the latter is a built-in TypeScript utility
+ * type, and shadowing it silently broke type-checking everywhere this file uses
+ * `Record<K, V>`. Nothing caught it because Node's type stripping erases types
+ * without checking them, and the port had no `tsc` step. It does now. */
+export interface FileRecord {
   /** Monotonic, never reused, preserved across removal and compaction — unlike
    * its position. */
   id: bigint;
@@ -1546,7 +1556,7 @@ export class FileView {
   get nextRecordId(): bigint { return this.footer.nextRecordId; }
   get fileLen(): bigint { return this.footer.fileLen; }
 
-  record(i: number): Record {
+  record(i: number): FileRecord {
     if (i < 0 || i >= this.length) throw new VeritateError("list index out of bounds");
     const base = Number(this.footer.indexOffset) + i * INDEX_ENTRY_LEN;
     // The index stores the schema id little-endian, like every other multi-byte
@@ -1557,8 +1567,8 @@ export class FileView {
     return { id: rdU64(this.buf, base), offset: rdU64(this.buf, base + 8), length: rdU64(this.buf, base + 16), schemaId };
   }
 
-  records(): Record[] {
-    const out: Record[] = [];
+  records(): FileRecord[] {
+    const out: FileRecord[] = [];
     for (let i = 0; i < this.length; i++) out.push(this.record(i));
     return out;
   }
@@ -1598,13 +1608,13 @@ export class FileView {
 
   /** Every record whose id exceeds `id`, in order — a tailing reader's
    * "everything since my checkpoint". Pass 0n for the whole file. */
-  recordsAfter(id: bigint): Record[] {
+  recordsAfter(id: bigint): FileRecord[] {
     let lo = 0, hi = this.length;
     while (lo < hi) {
       const mid = lo + ((hi - lo) >> 1);
       if (this.record(mid).id <= id) lo = mid + 1; else hi = mid;
     }
-    const out: Record[] = [];
+    const out: FileRecord[] = [];
     for (let i = lo; i < this.length; i++) out.push(this.record(i));
     return out;
   }
@@ -1700,7 +1710,7 @@ export interface CommitTail {
  * Shared by {@link FileBuilder} and the on-disk writer in `veritfile_node.ts`,
  * so the in-memory and incremental writers cannot produce different bytes. */
 export function buildCommitTail(
-  index: Record[],
+  index: FileRecord[],
   schemas: Map<string, Schema>,
   tailStart: bigint,
   generation: bigint,
@@ -1743,7 +1753,7 @@ export function buildCommitTail(
 export class FileBuilder {
   private parts: Uint8Array[] = [fileHeaderBytes()];
   private size = BigInt(FILE_HEADER_LEN);
-  private index: Record[] = [];
+  private index: FileRecord[] = [];
   private schemas = new Map<string, Schema>();
   private nextId = FIRST_RECORD_ID;
 
