@@ -57,6 +57,11 @@ jobs:
       # so it is pinned to a full commit SHA rather than a moving tag: a tag can
       # be repointed at new code, a SHA cannot. Official actions above track
       # their current majors.
+      #
+      # This one still emits a Node 20 deprecation warning. That is upstream's
+      # to fix — v2.2.1 is the latest release and its action.yml declares
+      # `using: node20`. GitHub force-runs it on Node 24, so it works; the
+      # warning clears when upstream ships a node24 action. Nothing to do here.
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29  # v2.2.1
         with: { version: "0.13.0" }
       # python3 and pwsh are preinstalled on ubuntu-latest.
