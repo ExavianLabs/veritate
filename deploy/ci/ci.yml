@@ -18,7 +18,7 @@ jobs:
   rust-gate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Toolchain (pinned by rust-toolchain.toml)
         run: rustup show
       - name: Format
@@ -44,17 +44,20 @@ jobs:
     runs-on: ubuntu-latest
     needs: rust-gate
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Rust toolchain
         run: rustup show
-      - uses: actions/setup-go@v5
-        with: { go-version: stable }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-go@v7
+        # The Go port has no external dependencies, so there is no go.sum to
+        # key a cache on; asking for one only produces a warning.
+        with: { go-version: stable, cache: false }
+      - uses: actions/setup-node@v7
         with: { node-version: "22" }
-      # provides `zig c++` for the header-only C++ port. Third-party action:
-      # pin to a full commit SHA (not just `@v1`) when the public repo goes live,
-      # for supply-chain hygiene. Official actions above are current majors.
-      - uses: mlugg/setup-zig@v1
+      # provides `zig c++` for the header-only C++ port. Third-party action,
+      # so it is pinned to a full commit SHA rather than a moving tag: a tag can
+      # be repointed at new code, a SHA cannot. Official actions above track
+      # their current majors.
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29  # v2.2.1
         with: { version: "0.13.0" }
       # python3 and pwsh are preinstalled on ubuntu-latest.
       - name: Five-language unit suites + interop matrix + byte-identity diff
