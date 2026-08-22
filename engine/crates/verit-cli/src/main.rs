@@ -22,6 +22,10 @@
 //! verit build   <schema.vsc>   compile the schema IDL
 //! ```
 
+// The CLI adds no unsafe of its own, and the library it wraps forbids it —
+// so the whole published surface is compiler-checked, not just the libraries.
+#![forbid(unsafe_code)]
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
